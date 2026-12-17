@@ -19,100 +19,93 @@ import {
   Copy,
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
+import { calculateDiscount, type CartGroup, type CheckoutResult } from '@/lib/checkout';
 import { formatRupiah } from '@/lib/format';
 
 export default function CheckoutPage() {
-  const { user, claimedVouchers, refreshAuth, showToast } = useApp();
+  const { user, liteMode, claimedVouchers, refreshAuth, showToast } = useApp();
 
-  const [storeGroups, setStoreGroups] = useState<any[]>([]);
+  const [storeGroups, setStoreGroups] = useState<CartGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [courierSelections, setCourierSelections] = useState<Record<string, string>>({});
-  const [voucherCode, setVoucherCode] = useState('ONGKIRNUSA');
+  const [voucherCode, setVoucherCode] = useState('');
   const [useCoins, setUseCoins] = useState(false);
-  const [paymentMethod, setPaymentMethod] = useState<
-    'NusaPay' | 'TUNAI_AGEN' | 'QRIS' | 'VA_BANK' | 'COD'
-  >('NusaPay');
+  const [paymentMethod, setPaymentMethod] = useState('NusaPay');
   const [selectedBankVa, setSelectedBankVa] = useState('BRI Virtual Account (Briva Pelosok Desa)');
   const [shippingAddress, setShippingAddress] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [checkoutSuccess, setCheckoutSuccess] = useState<any | null>(null);
+  const [checkoutSuccess, setCheckoutSuccess] = useState<CheckoutResult | null>(null);
 
-  const loadCart = async () => {
-    setLoading(true);
-    const res = await fetch('/api/cart', { cache: 'no-store' });
-    if (res.ok) {
-      const data = await res.json();
-      setStoreGroups(data.storeGroups || []);
-      if (data.buyer?.address && !shippingAddress) {
-        setShippingAddress(`${data.buyer.address} (${data.buyer.kabupaten}, ${data.buyer.province})`);
-      }
-      const defaults: Record<string, string> = {};
-      for (const g of data.storeGroups || []) {
-        const rec =
-          g.shippingAnalysis?.options?.find((o: any) => o.isRecommended) ||
-          g.shippingAnalysis?.options?.[0];
-        if (rec) defaults[String(g.store_id)] = courierSelections[String(g.store_id)] || rec.id;
-      }
-      setCourierSelections((prev) => ({ ...defaults, ...prev }));
-    }
-    setLoading(false);
-  };
+  const [revision, reload] = useState(0);
+  const [cartError, setCartError] = useState('');
+  const [updating, setUpdating] = useState(false);
 
   useEffect(() => {
-    loadCart();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.kabupaten]);
+    const controller = new AbortController();
+    async function loadCart() {
+      setLoading(true);
+      setCartError('');
+      try {
+        const res = await fetch('/api/cart', { cache: 'no-store', signal: controller.signal });
+        const data = await res.json();
+        if (!res.ok) return setCartError(data.error || 'Keranjang tidak tersedia.');
+        if (controller.signal.aborted) return;
+        setStoreGroups(data.storeGroups);
+        setShippingAddress(address => address || data.buyer?.address || '');
+        setCourierSelections(previous => {
+          const selected: Record<string, string> = {};
+          for (const group of data.storeGroups) {
+            const options: { id: string; isRecommended: boolean }[] = group.shippingAnalysis.options;
+            const choice = options.find(o => o.id === previous[group.store_id]) ||
+              options.find(o => o.isRecommended) || options[0];
+            selected[group.store_id] = choice.id;
+          }
+          return selected;
+        });
+      } catch {
+        if (!controller.signal.aborted) setCartError('Periksa koneksi untuk memuat keranjang.');
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }
+    void loadCart();
+    return () => controller.abort();
+  }, [revision, user?.id, user?.kabupaten]);
 
-  const updateItemQty = async (cartId: number, qty: number) => {
-    await fetch('/api/cart', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'update_qty', cart_id: cartId, qty }),
-    });
-    await refreshAuth();
-    loadCart();
-  };
+  useEffect(() => { setShippingAddress(user?.address || ''); }, [user?.address]);
 
-  const removeItem = async (cartId: number) => {
-    await fetch('/api/cart', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'remove', cart_id: cartId }),
-    });
-    await refreshAuth();
-    loadCart();
-  };
+  async function changeItem(cartId: number, action: 'update_qty' | 'remove' | 'toggle_select', qty?: number) {
+    if (updating || submitting) return;
+    setUpdating(true);
+    try {
+      const res = await fetch('/api/cart', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, cart_id: cartId, qty }),
+      });
+      if (!res.ok) return showToast((await res.json()).error, 'error');
+      await refreshAuth();
+      reload(n => n + 1);
+    } catch { showToast('Keranjang gagal diperbarui.', 'error'); }
+    finally { setUpdating(false); }
+  }
 
   // Totals Calculation
   const combinedSubtotal = storeGroups.reduce((acc, g) => acc + g.subtotal, 0);
   const totalWholesaleSavings = storeGroups.reduce((acc, g) => acc + g.wholesaleSavings, 0);
   const combinedShipping = storeGroups.reduce((acc, g) => {
+    if (!g.subtotal) return acc;
     const chosenId = courierSelections[String(g.store_id)];
     const opt =
-      g.shippingAnalysis?.options?.find((o: any) => o.id === chosenId) ||
+      g.shippingAnalysis?.options?.find(o => o.id === chosenId) ||
       g.shippingAnalysis?.options?.[0];
     return acc + (opt?.cost || 0);
   }, 0);
 
-  // Estimate Voucher Discount
-  let estimatedDiscount = 0;
-  const matchedVoucher = claimedVouchers.find(
-    (v) => v.code.toUpperCase() === voucherCode.trim().toUpperCase()
-  );
-  if (voucherCode.trim().toUpperCase() === 'ONGKIRNUSA' && combinedSubtotal >= 50000) {
-    estimatedDiscount = Math.min(combinedShipping, 35000);
-  } else if (matchedVoucher && combinedSubtotal >= matchedVoucher.min_purchase) {
-    if (matchedVoucher.discount_type === 'SHIPPING') {
-      estimatedDiscount = Math.min(combinedShipping, matchedVoucher.max_discount);
-    } else if (matchedVoucher.discount_type === 'PERCENT') {
-      estimatedDiscount = Math.min(
-        matchedVoucher.max_discount,
-        Math.round((combinedSubtotal * matchedVoucher.discount_value) / 100)
-      );
-    } else {
-      estimatedDiscount = Math.min(combinedSubtotal, matchedVoucher.discount_value);
-    }
-  }
+  const matchedVoucher = claimedVouchers.find(v => v.code === voucherCode.trim().toUpperCase());
+  const estimatedDiscount = calculateDiscount(matchedVoucher, combinedSubtotal, combinedShipping);
+  const codUnavailable = storeGroups.some(g => g.items.some(i => i.selected && !i.is_cod_supported));
+  const invalidVoucher = Boolean(voucherCode.trim()) && !estimatedDiscount;
 
   const afterDiscount = Math.max(0, combinedSubtotal + combinedShipping - estimatedDiscount);
   const coinsDiscount = useCoins
@@ -121,6 +114,7 @@ export default function CheckoutPage() {
   const grandTotal = Math.max(0, afterDiscount - coinsDiscount);
 
   const handleCheckout = async () => {
+    if (updating || submitting || invalidVoucher) return;
     setSubmitting(true);
     const channelDetail =
       paymentMethod === 'VA_BANK'
@@ -133,29 +127,33 @@ export default function CheckoutPage() {
         ? 'COD (Bayar di Tempat)'
         : 'Saldo Dompet NusaPay';
 
-    const res = await fetch('/api/orders', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        courier_selections: courierSelections,
-        voucher_code: voucherCode,
-        use_coins: useCoins,
-        payment_method: paymentMethod,
-        payment_channel_detail: channelDetail,
-        shipping_address: shippingAddress,
-      }),
-    });
-    const data = await res.json();
-    setSubmitting(false);
-
-    if (!res.ok) {
-      showToast(data.error || 'Checkout gagal', 'error');
-      return;
-    }
-
-    await refreshAuth();
-    setCheckoutSuccess(data);
-    showToast('Pesanan berhasil dibuat & Notifikasi WhatsApp dikirim ke penjual!');
+    try {
+      const res = await fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          courier_selections: courierSelections,
+          voucher_code: voucherCode,
+          use_coins: useCoins,
+          expected_total: grandTotal,
+          payment_method: paymentMethod,
+          payment_channel_detail: channelDetail,
+          shipping_address: shippingAddress,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || 'Checkout gagal', 'error');
+        reload(n => n + 1);
+        return;
+      }
+      setCheckoutSuccess(data);
+      await refreshAuth();
+      showToast('Pesanan berhasil dibuat.');
+    } catch {
+      showToast('Koneksi terputus. Periksa riwayat pesanan sebelum mencoba lagi.', 'error');
+      reload(n => n + 1);
+    } finally { setSubmitting(false); }
   };
 
   if (checkoutSuccess) {
@@ -169,13 +167,13 @@ export default function CheckoutPage() {
                 Pesanan Berhasil Dibuat!
               </h1>
               <p className="text-xs text-slate-500">
-                Notifikasi multi-kanal otomatis tercatat ke WhatsApp Business masing-masing UMKM daerah.
+                Periksa status pembayaran tiap toko di riwayat pesanan.
               </p>
             </div>
           </div>
 
           <div className="space-y-3">
-            {checkoutSuccess.orders.map((ord: any) => (
+            {checkoutSuccess.orders.map(ord => (
               <div
                 key={ord.orderCode}
                 className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border dark:border-slate-700 space-y-2 text-xs"
@@ -201,9 +199,14 @@ export default function CheckoutPage() {
                         {ord.cashAgentCode}
                       </span>
                       <button
-                        onClick={() => {
-                          navigator.clipboard?.writeText(ord.cashAgentCode);
-                          showToast('Kode Tunai Agen berhasil disalin!');
+                        onClick={async () => {
+                          if (!ord.cashAgentCode) return;
+                          try {
+                            await navigator.clipboard.writeText(ord.cashAgentCode);
+                            showToast('Kode tunai disalin.');
+                          } catch {
+                            showToast('Salin kode secara manual.', 'info');
+                          }
                         }}
                         className="px-3 py-1 rounded-lg bg-slate-900 text-white font-bold flex items-center gap-1"
                       >
@@ -226,10 +229,10 @@ export default function CheckoutPage() {
           {checkoutSuccess.whatsappNotifications?.length > 0 && (
             <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 space-y-2.5">
               <div className="font-extrabold text-xs text-emerald-900 dark:text-emerald-200">
-                📲 Integrasi WhatsApp Business Penjual UMKM (Terkirim ke Outbox & Siap 1-Klik WA):
+                📲 Integrasi WhatsApp Business Penjual UMKM (Tautan pesan siap dibuka):
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {checkoutSuccess.whatsappNotifications.map((wa: any) => (
+                {checkoutSuccess.whatsappNotifications.map(wa => (
                   <a
                     key={wa.orderCode}
                     href={wa.waUrl}
@@ -273,7 +276,7 @@ export default function CheckoutPage() {
             <span>Keranjang Multi-Toko & Smart Checkout Nusantara</span>
           </h1>
           <p className="text-xs text-slate-500">
-            Harga grosir bertingkat, konsolidasi Hub BUMDes -40%, Ojek Desa, & rekomendasi Kargo dihitung otomatis!
+            Simulasi transaksi. Saldo, pembayaran, dan pengiriman menggunakan data uji.
           </p>
         </div>
       </div>
@@ -282,6 +285,8 @@ export default function CheckoutPage() {
         <div className="py-16 text-center text-sm font-bold text-slate-500">
           Memuat keranjang belanja...
         </div>
+      ) : cartError ? (
+        <div role="alert">{cartError} <button className="underline" onClick={() => reload(n => n + 1)}>Coba lagi</button></div>
       ) : storeGroups.length === 0 ? (
         <div className="bg-white dark:bg-slate-900 rounded-3xl border p-12 text-center space-y-3">
           <div className="text-5xl">🛒</div>
@@ -307,7 +312,7 @@ export default function CheckoutPage() {
               </label>
               <input
                 type="text"
-                value={shippingAddress}
+                aria-label="Alamat tujuan" value={shippingAddress}
                 onChange={(e) => setShippingAddress(e.target.value)}
                 className="w-full p-2.5 rounded-xl border text-xs font-medium bg-slate-50 dark:bg-slate-800 dark:border-slate-700"
               />
@@ -342,14 +347,14 @@ export default function CheckoutPage() {
 
                   {/* Store Items */}
                   <div className="space-y-3">
-                    {group.items.map((item: any) => (
+                    {group.items.map(item => (
                       <div
                         key={item.cart_id}
                         className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60"
                       >
                         <div className="flex items-center gap-3">
                           <div className="w-12 h-12 rounded-xl bg-emerald-100 dark:bg-slate-700 flex items-center justify-center text-2xl shrink-0">
-                            {item.image_emoji}
+                            {!liteMode && item.image_url ? <img src={item.image_url} className="rounded-xl" width="48" height="48" alt="" /> : item.image_emoji}
                           </div>
                           <div>
                             <Link
@@ -376,8 +381,10 @@ export default function CheckoutPage() {
                         </div>
 
                         <div className="flex items-center gap-2 ml-auto">
+                          <input type="checkbox" aria-label={'Pilih ' + item.title} checked={item.selected}
+                            disabled={submitting || updating} onChange={() => changeItem(item.cart_id, 'toggle_select')} />
                           <button
-                            onClick={() => updateItemQty(item.cart_id, item.qty - 1)}
+                            disabled={updating || submitting} onClick={() => changeItem(item.cart_id, 'update_qty', item.qty - 1)}
                             className="w-7 h-7 rounded-lg border font-black"
                           >
                             -
@@ -386,13 +393,13 @@ export default function CheckoutPage() {
                             {item.qty}
                           </span>
                           <button
-                            onClick={() => updateItemQty(item.cart_id, item.qty + 1)}
+                            disabled={updating || submitting} onClick={() => changeItem(item.cart_id, 'update_qty', item.qty + 1)}
                             className="w-7 h-7 rounded-lg border font-black"
                           >
                             +
                           </button>
                           <button
-                            onClick={() => removeItem(item.cart_id)}
+                            disabled={updating || submitting} onClick={() => changeItem(item.cart_id, 'remove')}
                             className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg ml-1"
                             title="Hapus"
                           >
@@ -418,7 +425,7 @@ export default function CheckoutPage() {
                       <span>Pilih Metode Pengiriman Toko Ini:</span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {ship.options.map((opt: any) => {
+                      {ship.options.map(opt => {
                         const active = selectedOptId === opt.id;
                         return (
                           <button
@@ -500,7 +507,7 @@ export default function CheckoutPage() {
                   {
                     id: 'COD',
                     label: 'COD (Bayar Tunai saat Kurir Tiba)',
-                    desc: 'Bayar langsung ke Ojek Desa atau kurir ekspedisi',
+                    desc: codUnavailable ? 'Ada produk yang tidak mendukung COD.' : 'Bayar langsung ke Ojek Desa atau kurir ekspedisi',
                     icon: Truck,
                   },
                 ].map((pm) => {
@@ -509,8 +516,9 @@ export default function CheckoutPage() {
                   return (
                     <button
                       key={pm.id}
+                      disabled={pm.id === 'COD' && codUnavailable}
                       type="button"
-                      onClick={() => setPaymentMethod(pm.id as any)}
+                      onClick={() => setPaymentMethod(pm.id)}
                       className={`w-full p-3 rounded-2xl border text-left flex items-start gap-2.5 transition ${
                         active
                           ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/60'
@@ -572,15 +580,16 @@ export default function CheckoutPage() {
                 <div className="flex gap-1.5">
                   <input
                     type="text"
-                    value={voucherCode}
+                    aria-label="Kode voucher" value={voucherCode}
                     onChange={(e) => setVoucherCode(e.target.value.toUpperCase())}
                     placeholder="Contoh: ONGKIRNUSA"
                     className="flex-1 px-3 py-2 rounded-xl border text-xs font-mono font-bold uppercase dark:bg-slate-800 dark:border-slate-700"
                   />
                 </div>
+                {invalidVoucher && <p role="alert" className="text-red-700 text-xs">Klaim voucher dan penuhi minimum belanja, atau kosongkan kode.</p>}
                 {claimedVouchers.length > 0 && (
                   <div className="flex flex-wrap gap-1">
-                    {claimedVouchers.map((v) => (
+                    {claimedVouchers.filter(v => !v.is_used && v.quota > 0).map((v) => (
                       <button
                         key={v.id}
                         type="button"
@@ -645,7 +654,7 @@ export default function CheckoutPage() {
 
               <button
                 onClick={handleCheckout}
-                disabled={submitting}
+                disabled={submitting || updating || (codUnavailable && paymentMethod === 'COD') || !combinedSubtotal || invalidVoucher || !shippingAddress.trim()}
                 className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white font-black text-sm shadow-lg transition"
               >
                 {submitting

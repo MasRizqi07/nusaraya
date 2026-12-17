@@ -32,7 +32,7 @@ export default function MitraWarungPage() {
   const [ppobAmount, setPpobAmount] = useState(51500);
   const [agentTokenReceipt, setAgentTokenReceipt] = useState<any | null>(null);
 
-  const loadMitraData = async () => {
+  const loadMitraData = React.useCallback(async () => {
     const [cashRes, prodRes, kasRes] = await Promise.all([
       fetch('/api/cash-in', { cache: 'no-store' }),
       fetch('/api/products?wholesale=1', { cache: 'no-store' }),
@@ -41,8 +41,8 @@ export default function MitraWarungPage() {
     if (cashRes.ok) {
       const cData = await cashRes.json();
       setPendingCashOrders(cData.pendingOrders || []);
-      if (cData.pendingOrders?.[0] && !cashCodeInput) {
-        setCashCodeInput(cData.pendingOrders[0].cash_agent_code);
+      if (cData.pendingOrders?.[0]) {
+        setCashCodeInput(current => current || cData.pendingOrders[0].cash_agent_code);
       }
     }
     if (prodRes.ok) {
@@ -51,12 +51,11 @@ export default function MitraWarungPage() {
     if (kasRes.ok) {
       setKasbonData(await kasRes.json());
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadMitraData();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    loadMitraData().catch(() => showToast('Data mitra gagal dimuat.', 'error'));
+  }, [loadMitraData, showToast]);
 
   const handleConfirmCashIn = async (codeToSettle: string) => {
     const res = await fetch('/api/cash-in', {
@@ -69,10 +68,11 @@ export default function MitraWarungPage() {
       showToast(data.error || 'Gagal memproses setoran tunai', 'error');
       return;
     }
+    setCashCodeInput('');
     setSettledReceipt(data.settled);
     await refreshAuth();
     loadMitraData();
-    showToast('Setoran Tunai Warga Lunas! Komisi Agen +Rp 2.500 masuk & WA Penjual terkirim.');
+    showToast('Setoran Tunai Warga Lunas! Komisi Agen +Rp 2.500 tercatat.');
   };
 
   const handleAgentPpob = async (e: React.FormEvent) => {

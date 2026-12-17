@@ -6,7 +6,7 @@ import { useApp } from '@/context/AppContext';
 import { formatRupiah } from '@/lib/format';
 
 export default function JastipPage() {
-  const { refreshAuth, showToast } = useApp();
+  const { user, refreshAuth, showToast } = useApp();
   const [trips, setTrips] = useState<any[]>([]);
   const [myRequests, setMyRequests] = useState<any[]>([]);
   const [originFilter, setOriginFilter] = useState('');
@@ -31,19 +31,26 @@ export default function JastipPage() {
     notes: 'Bawa cooler bag bersih, tiba malam hari langsung kirim kurir instan.',
   });
 
-  const loadJastip = async () => {
-    const res = await fetch(`/api/jastip?origin=${encodeURIComponent(originFilter)}`);
-    if (res.ok) {
-      const data = await res.json();
-      setTrips(data.trips || []);
-      setMyRequests(data.myRequests || []);
-    }
-  };
-
+  const [revision, reload] = useState(0);
   useEffect(() => {
-    loadJastip();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [originFilter]);
+    const controller = new AbortController();
+    async function load() {
+      try {
+        const res = await fetch('/api/jastip?origin=' + encodeURIComponent(originFilter), { signal: controller.signal });
+        if (!res.ok) throw new Error('jastip');
+        const data = await res.json();
+        setTrips(data.trips);
+        setMyRequests(data.myRequests);
+      } catch {
+        if (!controller.signal.aborted) showToast('Rute titipan tidak tersedia.', 'error');
+      }
+    }
+    const timer = setTimeout(load, 180);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [originFilter, revision, user?.id, showToast]);
 
   const handleBookJastip = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -64,7 +71,7 @@ export default function JastipPage() {
     }
     await refreshAuth();
     setSelectedTrip(null);
-    loadJastip();
+    reload(n => n + 1);
     showToast('Titipan Kuliner berhasil diamankan dengan Rekening Bersama (Escrow NusaPay)!');
   };
 
@@ -77,7 +84,7 @@ export default function JastipPage() {
     });
     if (res.ok) {
       setShowCreateTrip(false);
-      loadJastip();
+      reload(n => n + 1);
       showToast('Rute perjalanan Jastip kamu berhasil dibuka!');
     }
   };

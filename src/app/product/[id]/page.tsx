@@ -27,6 +27,7 @@ export default function ProductDetailPage() {
   const productId = Number(params?.id);
 
   const {
+    liteMode,
     user,
     wishlistIds,
     addToCart,
@@ -43,51 +44,65 @@ export default function ProductDetailPage() {
   const [activeTab, setActiveTab] = useState<'story' | 'reviews' | 'qna'>('story');
   const [questionInput, setQuestionInput] = useState('');
 
-  const loadDetail = async () => {
-    setLoading(true);
-    const res = await fetch(`/api/products/${productId}`);
-    if (res.ok) {
-      const json = await res.json();
-      setData(json);
-      if (json.product?.variants?.length) {
-        setSelectedVariant(json.product.variants[0]);
+  const [attempt, retry] = useState(0);
+  const [missing, setMissing] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadDetail() {
+      setLoading(true);
+      setMissing(false);
+      setData(null);
+      try {
+        if (!Number.isSafeInteger(productId) || productId < 1) return setMissing(true);
+        const res = await fetch('/api/products/' + productId, { signal: controller.signal });
+        if (res.status === 404) return setMissing(true);
+        if (!res.ok) throw new Error('product');
+        const json = await res.json();
+        setData(json);
+        setSelectedVariant(json.product.variants[0] || 'Standar');
+        setQty(1);
+      } catch {
+        if (!controller.signal.aborted) setData(null);
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
       }
     }
-    setLoading(false);
-  };
+    void loadDetail();
+    return () => controller.abort();
+  }, [productId, attempt]);
 
   useEffect(() => {
-    if (productId) loadDetail();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [productId]);
-
-  useEffect(() => {
-    if (!productId) return;
+    if (!data?.product || data.product.id !== productId) return;
+    const controller = new AbortController();
+    setShippingAnalysis(null);
     fetch('/api/shipping', {
       method: 'POST',
+      signal: controller.signal,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ product_id: productId, qty }),
     })
-      .then((r) => r.json())
-      .then((d) => setShippingAnalysis(d.analysis))
-      .catch(() => {});
-  }, [productId, qty, user?.kabupaten]);
+      .then(r => r.json())
+      .then(d => setShippingAnalysis(d.analysis))
+      .catch(() => { if (!controller.signal.aborted) showToast('Estimasi pengiriman belum tersedia.', 'info'); });
+    return () => controller.abort();
+  }, [data, productId, qty, user?.kabupaten, showToast]);
 
-  if (loading || !data?.product) {
-    return (
-      <div className="max-w-6xl mx-auto p-10 text-center text-sm font-bold text-slate-500">
-        Memuat detail produk UMKM daerah...
-      </div>
-    );
+  if (loading) return <p role="status" className="p-10 text-center">Memuat produk…</p>;
+  if (!data?.product) {
+    return <div className="p-10 text-center space-y-4">
+      <h1 className="text-xl font-bold">{missing ? 'Produk tidak ditemukan' : 'Produk gagal dimuat'}</h1>
+      {!missing && <button onClick={() => retry(n => n + 1)}>Coba lagi</button>}
+      <Link href="/" className="block underline">Kembali ke katalog</Link>
+    </div>;
   }
 
   const p = data.product;
+  const available = p.is_preorder ? Math.min(p.preorder_quota, p.stock) : p.stock;
   const pricing = resolveUnitPrice(p.price, p.wholesale_tiers_json, qty);
   const isWished = wishlistIds.includes(p.id);
 
   const handleBuyNow = async () => {
-    await addToCart(p.id, qty, selectedVariant);
-    router.push('/checkout');
+    if (await addToCart(p.id, qty, selectedVariant)) router.push('/checkout');
   };
 
   const handleAskQuestion = async (e: React.FormEvent) => {
@@ -101,7 +116,7 @@ export default function ProductDetailPage() {
     if (res.ok) {
       setQuestionInput('');
       showToast('Pertanyaan terkirim & dijawab toko!');
-      loadDetail();
+      retry(n => n + 1);
     }
   };
 
@@ -120,9 +135,8 @@ export default function ProductDetailPage() {
           <div
             className={`rounded-3xl h-80 sm:h-96 bg-gradient-to-br ${p.image_gradient} flex items-center justify-center relative overflow-hidden shadow-lg`}
           >
-            {p.image_url ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={p.image_url} alt={p.title} className="w-full h-full object-cover" />
+            {p.image_url && !liteMode ? (
+              <img width={410} height={410} src={p.image_url} alt={p.title} className="w-full h-full object-cover" />
             ) : (
               <span className="text-9xl drop-shadow-xl">{p.image_emoji}</span>
             )}
@@ -236,7 +250,7 @@ export default function ProductDetailPage() {
                       <button
                         key={tier.minQty}
                         type="button"
-                        onClick={() => setQty(tier.minQty)}
+                        disabled={tier.minQty > available} onClick={() => setQty(tier.minQty)}
                         className={`p-2.5 rounded-xl border text-left text-xs transition ${
                           active
                             ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/60 ring-2 ring-amber-400/40'
@@ -265,7 +279,7 @@ export default function ProductDetailPage() {
                     Mode Pre-Order Panen / Produksi Langsung ({p.harvest_date || `${p.preorder_days} Hari`})
                   </div>
                   <div className="text-purple-700 dark:text-purple-300 mt-0.5">
-                    Sisa Kuota Batch Panen/Tenun: <strong>{p.preorder_quota || p.stock} slot</strong>.
+                    Sisa Kuota Batch Panen/Tenun: <strong>{available} slot</strong>.
                     Dana aman di Escrow NusaRaya hingga produk selesai dipanen & dikirim.
                   </div>
                 </div>
@@ -309,14 +323,14 @@ export default function ProductDetailPage() {
                   <input
                     type="number"
                     min={1}
-                    max={p.stock}
+                    aria-label="Jumlah produk" max={available}
                     value={qty}
-                    onChange={(e) => setQty(Math.max(1, Math.min(p.stock, Number(e.target.value) || 1)))}
+                    onChange={(e) => setQty(Math.max(1, Math.min(available, Math.floor(Number(e.target.value)) || 1)))}
                     className="w-20 text-center py-2 rounded-xl border font-extrabold text-sm dark:bg-slate-800 dark:border-slate-700"
                   />
                   <button
                     type="button"
-                    onClick={() => setQty(Math.min(p.stock, qty + 1))}
+                    disabled={qty >= available} onClick={() => setQty(Math.min(available, qty + 1))}
                     className="w-9 h-9 rounded-xl border font-black text-base hover:bg-slate-100 dark:hover:bg-slate-800"
                   >
                     +
@@ -328,14 +342,14 @@ export default function ProductDetailPage() {
             {/* Action Buttons */}
             <div className="flex flex-wrap gap-2.5 pt-2">
               <button
-                onClick={() => addToCart(p.id, qty, selectedVariant)}
+                disabled={qty > available} onClick={() => addToCart(p.id, qty, selectedVariant)}
                 className="flex-1 min-w-[170px] py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm flex items-center justify-center gap-2 shadow-md transition"
               >
                 <ShoppingCart className="w-4 h-4" />
                 <span>+ Masukkan Keranjang</span>
               </button>
               <button
-                onClick={handleBuyNow}
+                disabled={qty > available} onClick={handleBuyNow}
                 className="flex-1 min-w-[170px] py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-sm shadow-md transition"
               >
                 Beli & Checkout Sekarang

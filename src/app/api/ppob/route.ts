@@ -1,6 +1,6 @@
+import { authorize, failure, validBody } from '@/lib/access';
 import { NextResponse } from 'next/server';
 import { getDb, withTransaction } from '@/lib/db';
-import { getSessionUserId } from '@/lib/auth';
 
 export const runtime = 'nodejs';
 
@@ -13,8 +13,10 @@ function generate20DigitPlnToken(): string {
 }
 
 export async function GET() {
+  const actor = await authorize();
+  if (actor instanceof NextResponse) return actor;
   const db = getDb();
-  const userId = await getSessionUserId();
+  const userId = actor.userId;
   const history = db
     .prepare(`SELECT * FROM ppob_transactions WHERE user_id = ? ORDER BY id DESC LIMIT 20`)
     .all(userId);
@@ -22,13 +24,17 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  const userId = await getSessionUserId();
-  const body = await req.json();
+  const actor = await authorize();
+  if (actor instanceof NextResponse) return actor;
+  const userId = actor.userId;
+  const body = await req.json().catch(() => null);
+  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
 
   const serviceType = body.service_type || 'TOKEN_PLN';
   const customerNumber = (body.customer_number || '').trim();
   const productLabel = body.product_label || 'Token Listrik PLN Rp 50.000';
-  const amount = Math.max(5000, Number(body.amount || 51500));
+  const amount = body.amount;
+  if (!Number.isSafeInteger(amount) || amount < 5000) return failure('Nominal tidak valid.');
 
   if (!customerNumber || customerNumber.length < 5) {
     return NextResponse.json(
@@ -44,7 +50,7 @@ export async function POST(req: Request) {
         throw new Error('Saldo NusaPay tidak mencukupi. Silakan Top-Up terlebih dahulu.');
       }
 
-      const isMitra = user.role === 'mitra' || Boolean(body.as_mitra);
+      const isMitra = user.role === 'mitra';
       const commission = isMitra ? 2500 : 0;
       const netDebit = amount - commission;
 

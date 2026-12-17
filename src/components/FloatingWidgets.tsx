@@ -7,6 +7,7 @@ import { formatRupiah } from '@/lib/format';
 
 export function FloatingWidgets() {
   const {
+    showToast,
     compareList,
     toggleCompare,
     clearCompare,
@@ -23,29 +24,35 @@ export function FloatingWidgets() {
 
   useEffect(() => {
     if (!activeChatStore) return;
-    fetch(`/api/chat?store_id=${activeChatStore.id}`)
+    const controller = new AbortController();
+    setMessages([]);
+    fetch(`/api/chat?store_id=${activeChatStore.id}`, { signal: controller.signal })
       .then((r) => r.json())
       .then((d) => setMessages(d.messages || []))
-      .catch(() => {});
-  }, [activeChatStore]);
+      .catch(() => { if (!controller.signal.aborted) showToast('Gagal memuat pesan.', 'error'); });
+    return () => controller.abort();
+  }, [activeChatStore, showToast]);
 
   const sendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeChatStore || !chatInput.trim()) return;
     setSending(true);
-    const res = await fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ store_id: activeChatStore.id, message: chatInput }),
-    });
-    if (res.ok) {
-      setChatInput('');
-      const updated = await fetch(`/api/chat?store_id=${activeChatStore.id}`).then((r) =>
-        r.json()
-      );
-      setMessages(updated.messages || []);
-    }
-    setSending(false);
+    try {
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ store_id: activeChatStore.id, message: chatInput }),
+      });
+      if (res.ok) {
+        setChatInput('');
+        const updated = await fetch(`/api/chat?store_id=${activeChatStore.id}`).then((r) =>
+          r.json()
+        );
+        setMessages(updated.messages || []);
+      }
+      if (!res.ok) showToast((await res.json()).error, 'error');
+    } catch { showToast('Pesan gagal dikirim.', 'error'); }
+    finally { setSending(false); }
   };
 
   return (
@@ -68,16 +75,16 @@ export function FloatingWidgets() {
               ? closeStoreChat()
               : openStoreChat(1, 'Koperasi Petani Kopi & Rempah Gayo')
           }
-          className="flex items-center gap-2 px-4 py-3 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs shadow-xl transition"
+          className="flex items-center gap-2 p-3.5 rounded-full bg-[#007458] hover:bg-emerald-700 text-white font-extrabold text-xs shadow-xl transition"
         >
-          <MessageCircle className="w-4 h-4" />
-          <span>Chat Langsung UMKM</span>
+          <MessageCircle className="w-6 h-6" />
+          <span className="sr-only">Chat langsung UMKM</span>
         </button>
       </div>
 
       {/* Live Store Chat Drawer */}
       {activeChatStore && (
-        <div className="fixed bottom-20 right-5 z-50 w-80 sm:w-96 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[460px]">
+        <div className="fixed bottom-20 right-3 z-50 w-[min(24rem,92vw)] bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[460px]">
           <div className="bg-emerald-700 text-white px-4 py-3 flex items-center justify-between">
             <div>
               <div className="text-xs font-extrabold">{activeChatStore.name}</div>
@@ -85,7 +92,7 @@ export function FloatingWidgets() {
                 Terhubung ke Dashboard & WhatsApp Penjual
               </div>
             </div>
-            <button onClick={closeStoreChat} className="text-emerald-100 hover:text-white">
+            <button aria-label="Tutup chat" onClick={closeStoreChat} className="text-emerald-100 hover:text-white">
               <X className="w-4 h-4" />
             </button>
           </div>

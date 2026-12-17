@@ -1,12 +1,14 @@
+import { authorize, failure, validBody } from '@/lib/access';
 import { NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-import { getSessionUserId } from '@/lib/auth';
 
 export const runtime = 'nodejs';
 
 export async function GET(req: Request) {
+  const actor = await authorize();
+  if (actor instanceof NextResponse) return actor;
   const db = getDb();
-  const userId = await getSessionUserId();
+  const userId = actor.userId;
   const { searchParams } = new URL(req.url);
   const storeId = Number(searchParams.get('store_id') || 1);
 
@@ -21,10 +23,13 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
+  const actor = await authorize();
+  if (actor instanceof NextResponse) return actor;
   const db = getDb();
-  const userId = await getSessionUserId();
+  const userId = actor.userId;
   const user = db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId);
-  const body = await req.json();
+  const body = await req.json().catch(() => null);
+  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
 
   const storeId = Number(body.store_id || 1);
   const msg = (body.message || '').trim();

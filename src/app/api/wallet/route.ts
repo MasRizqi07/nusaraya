@@ -1,12 +1,14 @@
+import { authorize, failure, validBody } from '@/lib/access';
 import { NextResponse } from 'next/server';
 import { getDb, withTransaction } from '@/lib/db';
-import { getSessionUserId } from '@/lib/auth';
 
 export const runtime = 'nodejs';
 
 export async function GET() {
+  const actor = await authorize();
+  if (actor instanceof NextResponse) return actor;
   const db = getDb();
-  const userId = await getSessionUserId();
+  const userId = actor.userId;
   const user = db
     .prepare(`SELECT id, name, nusapay_balance, nusa_coins, last_checkin_date FROM users WHERE id = ?`)
     .get(userId);
@@ -17,11 +19,15 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  const userId = await getSessionUserId();
-  const body = await req.json();
+  const actor = await authorize();
+  if (actor instanceof NextResponse) return actor;
+  const userId = actor.userId;
+  const body = await req.json().catch(() => null);
+  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
 
   if (body.action === 'topup') {
-    const amount = Math.max(10000, Number(body.amount || 100000));
+    const amount = body.amount;
+    if (!Number.isSafeInteger(amount) || amount < 10000 || amount > 10000000) return failure('Nominal tidak valid.');
     const method = body.method || 'QRIS / Virtual Account BRI';
     const ref = 'TOPUP-' + Date.now().toString().slice(-6);
 
@@ -45,20 +51,18 @@ export async function POST(req: Request) {
   if (body.action === 'checkin') {
     const today = new Date().toISOString().slice(0, 10);
     const db = getDb();
-    const user = db
-      .prepare(`SELECT last_checkin_date, nusa_coins FROM users WHERE id = ?`)
-      .get(userId);
-    if (user?.last_checkin_date === today) {
+    const reward = 750;
+    const updated = db.prepare(
+      'UPDATE users SET nusa_coins = nusa_coins + ?, last_checkin_date = ? WHERE id = ? AND last_checkin_date IS NOT ?'
+    ).run(reward, today, userId, today);
+    if (!updated.changes) {
       return NextResponse.json({
         ok: false,
         alreadyCheckedIn: true,
         message: 'Kamu sudah klaim Koin Nusa hari ini! Kembali lagi besok ya.',
       });
     }
-    const reward = 750;
-    db.prepare(
-      `UPDATE users SET nusa_coins = nusa_coins + ?, last_checkin_date = ? WHERE id = ?`
-    ).run(reward, today, userId);
+
 
     return NextResponse.json({
       ok: true,

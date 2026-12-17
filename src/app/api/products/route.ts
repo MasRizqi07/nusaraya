@@ -1,6 +1,7 @@
+import { authorize, failure, validBody } from '@/lib/access';
+import { productPhoto } from '@/lib/catalog';
 import { NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-import { getSessionUserId } from '@/lib/auth';
 import { parseWholesaleTiers } from '@/lib/pricing';
 
 export const runtime = 'nodejs';
@@ -86,30 +87,32 @@ export async function GET(req: Request) {
       const tiers = parseWholesaleTiers(row.wholesale_tiers_json);
       return {
         ...row,
+        image_url: productPhoto(row.sku, row.image_url),
         wholesale_tiers: tiers,
         lowest_wholesale_price: tiers.length > 0 ? tiers[tiers.length - 1].price : null,
       };
     })
     .filter((p: any) => (!wholesale ? true : p.wholesale_tiers.length > 0));
 
-  const stores = db.prepare(`SELECT * FROM stores ORDER BY rating DESC`).all();
+  const stores = db.prepare(`SELECT id, name, slug, badge, island, province, kabupaten, cert_number, cert_authority, hub_name, description, avatar_emoji, rating, is_verified FROM stores ORDER BY rating DESC`).all();
 
   return NextResponse.json({ products, stores });
 }
 
 export async function POST(req: Request) {
+  const actor = await authorize('seller');
+  if (actor instanceof NextResponse) return actor;
   const db = getDb();
-  const userId = await getSessionUserId();
-  const body = await req.json();
+  const userId = actor.userId;
+  const body = await req.json().catch(() => null);
+  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
 
-  let store = db.prepare(`SELECT * FROM stores WHERE owner_id = ?`).get(userId);
-  if (!store) {
-    store = db.prepare(`SELECT * FROM stores WHERE id = 1`).get();
-  }
+  const store = db.prepare(`SELECT * FROM stores WHERE owner_id = ?`).get(userId);
 
   const title = (body.title || '').trim();
   const price = Number(body.price || 0);
-  if (!title || price <= 0) {
+  if (!title || !Number.isSafeInteger(price) || price <= 0 || price > 1e10 ||
+    ![body.stock ?? 40, body.preorder_quota ?? 0].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 100000)) {
     return NextResponse.json({ error: 'Judul dan harga produk wajib valid.' }, { status: 400 });
   }
 
@@ -131,6 +134,16 @@ export async function POST(req: Request) {
       ? body.variants_json
       : JSON.stringify(body.variants || ['Standar']);
 
+  try {
+    const variants: unknown = JSON.parse(variantsJson);
+    const tiers: unknown = JSON.parse(tiersJson);
+    if (!Array.isArray(variants) || !variants.length || !variants.every(v => typeof v === 'string' && v.trim()) ||
+        !Array.isArray(tiers) || tiers.length !== parseWholesaleTiers(tiersJson).length) {
+      return failure('Varian atau harga grosir tidak valid.');
+    }
+  } catch {
+    return failure('Format varian atau harga grosir tidak valid.');
+  }
   const res = db
     .prepare(
       `INSERT INTO products (

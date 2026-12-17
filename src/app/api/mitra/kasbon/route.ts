@@ -1,19 +1,15 @@
+import { authorize, failure, validBody } from '@/lib/access';
 import { NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-import { getSessionUserId } from '@/lib/auth';
 
 export const runtime = 'nodejs';
 
 export async function GET() {
+  const actor = await authorize('mitra');
+  if (actor instanceof NextResponse) return actor;
   const db = getDb();
-  const userId = await getSessionUserId();
-  const targetUserId = userId === 3 ? 3 : userId;
-  let rows = db
-    .prepare(`SELECT * FROM warung_kasbon WHERE mitra_user_id = ? ORDER BY id DESC`)
-    .all(targetUserId);
-  if (!rows.length && targetUserId !== 3) {
-    rows = db.prepare(`SELECT * FROM warung_kasbon WHERE mitra_user_id = 3 ORDER BY id DESC`).all();
-  }
+  const userId = actor.userId;
+  const rows = db.prepare('SELECT * FROM warung_kasbon WHERE mitra_user_id = ? ORDER BY id DESC').all(userId);
 
   const totalUnpaid = rows
     .filter((r: any) => r.status === 'BELUM_LUNAS')
@@ -26,18 +22,21 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  const actor = await authorize('mitra');
+  if (actor instanceof NextResponse) return actor;
   const db = getDb();
-  const userId = await getSessionUserId();
-  const body = await req.json();
+  const userId = actor.userId;
+  const body = await req.json().catch(() => null);
+  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
 
   if (body.action === 'mark_paid') {
-    db.prepare(`UPDATE warung_kasbon SET status = 'LUNAS' WHERE id = ?`).run(Number(body.id));
+    db.prepare(`UPDATE warung_kasbon SET status = 'LUNAS' WHERE id = ? AND mitra_user_id = ?`).run(Number(body.id), userId);
     return NextResponse.json({ ok: true });
   }
 
   const customerName = (body.customer_name || '').trim();
   const amount = Number(body.amount || 0);
-  if (!customerName || amount <= 0) {
+  if (!customerName || !Number.isSafeInteger(amount) || amount <= 0) {
     return NextResponse.json({ error: 'Nama pelanggan dan nominal kasbon wajib diisi.' }, { status: 400 });
   }
 

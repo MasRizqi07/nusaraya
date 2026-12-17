@@ -1,20 +1,21 @@
+import { authorize, failure, validBody } from '@/lib/access';
 import { NextResponse } from 'next/server';
 import { getDb, withTransaction } from '@/lib/db';
-import { getSessionUserId } from '@/lib/auth';
 import { resolveUnitPrice } from '@/lib/pricing';
 
 export const runtime = 'nodejs';
 
 function resolveSellerStore(db: any, userId: number) {
   return (
-    db.prepare(`SELECT * FROM stores WHERE owner_id = ?`).get(userId) ||
-    db.prepare(`SELECT * FROM stores WHERE id = 1`).get()
+    db.prepare(`SELECT * FROM stores WHERE owner_id = ?`).get(userId)
   );
 }
 
 export async function GET() {
+  const actor = await authorize('seller');
+  if (actor instanceof NextResponse) return actor;
   const db = getDb();
-  const userId = await getSessionUserId();
+  const userId = actor.userId;
   const store = resolveSellerStore(db, userId);
 
   const products = db
@@ -50,8 +51,11 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  const userId = await getSessionUserId();
-  const body = await req.json();
+  const actor = await authorize('seller');
+  if (actor instanceof NextResponse) return actor;
+  const userId = actor.userId;
+  const body = await req.json().catch(() => null);
+  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
 
   if (body.action === 'checkout_pos') {
     const items: { product_id: number; qty: number }[] = body.items || [];
@@ -70,7 +74,9 @@ export async function POST(req: Request) {
             .prepare(`SELECT * FROM products WHERE id = ? AND store_id = ?`)
             .get(Number(it.product_id), store.id);
           if (!prod) throw new Error(`Produk #${it.product_id} tidak ditemukan di toko ini.`);
-          const qty = Math.max(1, Number(it.qty || 1));
+          const qty = it.qty;
+          if (!Number.isSafeInteger(qty) || qty < 1) throw new Error('Jumlah tidak valid.');
+          if (prod.is_preorder && prod.preorder_quota < qty) throw new Error('Kuota pre-order tidak cukup.');
           if (prod.stock < qty) {
             throw new Error(`Stok "${prod.title}" tersisa ${prod.stock}, tidak cukup untuk ${qty}.`);
           }
@@ -79,8 +85,9 @@ export async function POST(req: Request) {
 
           // Real-time Offline -> Online Stock Synchronization!
           db.prepare(
-            `UPDATE products SET stock = stock - ?, sold_count = sold_count + ? WHERE id = ?`
-          ).run(qty, qty, prod.id);
+            `UPDATE products SET stock = stock - ?, sold_count = sold_count + ?,
+              preorder_quota = preorder_quota - is_preorder * ? WHERE id = ?`
+          ).run(qty, qty, qty, prod.id);
 
           resolvedItems.push({
             product_id: prod.id,
@@ -91,8 +98,10 @@ export async function POST(req: Request) {
           });
         }
 
+        if (body.expected_total !== undefined && totalAmount !== body.expected_total) throw new Error('Harga berubah. Muat ulang kasir.');
         const paymentMethod = body.payment_method || 'TUNAI';
-        const cashReceived = Math.max(totalAmount, Number(body.cash_received || totalAmount));
+        const cashReceived = body.cash_received ?? totalAmount;
+        if (!Number.isSafeInteger(cashReceived) || cashReceived < totalAmount) throw new Error('Pembayaran tidak cukup.');
         const changeAmount = cashReceived - totalAmount;
         const receiptCode = `POS-${store.id}-${Date.now().toString().slice(-6)}`;
         const customerName = (body.customer_name || 'Pelanggan Toko Fisik (Walk-in)').trim();
@@ -145,7 +154,8 @@ export async function POST(req: Request) {
   if (body.action === 'record_cashflow') {
     const db = getDb();
     const store = resolveSellerStore(db, userId);
-    const amount = Math.max(1000, Number(body.amount || 0));
+    const amount = body.amount;
+    if (!Number.isSafeInteger(amount) || amount < 1000) return failure('Nominal tidak valid.');
     const entryType = body.entry_type === 'IN' ? 'IN' : 'OUT';
     db.prepare(
       `INSERT INTO cashflow_ledger (store_id, entry_type, category, amount, note)

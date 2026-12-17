@@ -87,26 +87,29 @@ export function PpobQuickWidget() {
   const handlePay = async (e: React.FormEvent) => {
     e.preventDefault();
     const opt = currentService.options[selectedIdx] || currentService.options[0];
+    if (loading) return;
     setLoading(true);
-    const res = await fetch('/api/ppob', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        service_type: currentService.id,
-        customer_number: customerNumber,
-        product_label: opt.label,
-        amount: opt.amount,
-      }),
-    });
-    const data = await res.json();
-    setLoading(false);
-    if (!res.ok) {
-      showToast(data.error || 'Pembayaran gagal', 'error');
-      return;
-    }
-    await refreshAuth();
-    setReceipt(data.receipt);
-    showToast(`Transaksi ${opt.label} Berhasil! +150 Koin Nusa.`);
+    try {
+      const res = await fetch('/api/ppob', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          service_type: currentService.id,
+          customer_number: customerNumber,
+          product_label: opt.label,
+          amount: opt.amount,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || 'Pembayaran gagal', 'error');
+        return;
+      }
+      await refreshAuth();
+      setReceipt(data.receipt);
+      showToast(`Transaksi ${opt.label} Berhasil! +150 Koin Nusa.`);
+    } catch { showToast('Periksa transaksi sebelum mencoba lagi.', 'error'); }
+    finally { setLoading(false); }
   };
 
   return (
@@ -118,7 +121,7 @@ export function PpobQuickWidget() {
             <span>Top-Up, Pulsa, Token PLN & Tagihan Daerah (PPOB Satu Pintu)</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Bayar kebutuhan rumah tangga & desa detik ini juga — keluar Struk & Nomor Token PLN 20-digit otomatis!
+            Simulasi pembayaran. Nomor token hanya untuk demonstrasi.
           </p>
         </div>
         <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
@@ -157,7 +160,7 @@ export function PpobQuickWidget() {
           <input
             type="text"
             required
-            value={customerNumber}
+            aria-label={currentService.placeholder} value={customerNumber}
             onChange={(e) => setCustomerNumber(e.target.value)}
             className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-semibold"
           />

@@ -6,12 +6,12 @@ import { seedNusaRayaDatabase } from './seed';
 const require = createRequire(import.meta.url);
 
 declare global {
-  // eslint-disable-next-line no-var
   var __nusarayaDb: any | undefined;
 }
 
 function initSchema(db: any) {
   db.exec(`
+    PRAGMA busy_timeout = 5000;
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
 
@@ -341,20 +341,33 @@ function initSchema(db: any) {
       status TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE INDEX IF NOT EXISTS orders_buyer ON orders(buyer_id, id);
+    CREATE INDEX IF NOT EXISTS orders_store ON orders(store_id, id);
+    CREATE INDEX IF NOT EXISTS items_order ON order_items(order_id);
+    CREATE INDEX IF NOT EXISTS timeline_order ON order_timelines(order_id, id);
+    CREATE INDEX IF NOT EXISTS cash_reference ON orders(cash_agent_code);
+    CREATE INDEX IF NOT EXISTS products_store ON products(store_id);
   `);
 }
 
 export function getDb() {
   if (!globalThis.__nusarayaDb) {
     const { DatabaseSync } = require('node:sqlite');
-    const dataDir = path.join(process.cwd(), 'data');
+    const dataDir = process.env.NUSARAYA_DATA_DIR || path.join(process.cwd(), 'data');
     if (!fs.existsSync(dataDir)) {
       fs.mkdirSync(dataDir, { recursive: true });
     }
     const dbPath = path.join(dataDir, 'nusaraya.db');
     const db = new DatabaseSync(dbPath);
-    initSchema(db);
-    seedNusaRayaDatabase(db);
+    try {
+      initSchema(db);
+      db.exec('BEGIN IMMEDIATE');
+      seedNusaRayaDatabase(db);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.close();
+      throw error;
+    }
     globalThis.__nusarayaDb = db;
   }
   return globalThis.__nusarayaDb;

@@ -1,6 +1,6 @@
+import { authorize, failure, validBody } from '@/lib/access';
 import { NextResponse } from 'next/server';
-import { getDb, withTransaction } from '@/lib/db';
-import { getSessionUserId } from '@/lib/auth';
+import { withTransaction } from '@/lib/db';
 
 export const runtime = 'nodejs';
 
@@ -40,25 +40,33 @@ export async function PATCH(
   req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const actor = await authorize();
+  if (actor instanceof NextResponse) return actor;
   const { id } = await context.params;
   const orderId = Number(id);
-  const userId = await getSessionUserId();
-  const body = await req.json();
+  const userId = actor.userId;
+  const body = await req.json().catch(() => null);
+  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
 
   try {
     const result = withTransaction((db) => {
       const order = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId);
       if (!order) throw new Error('Pesanan tidak ditemukan');
 
+      const isBuyer = order.buyer_id === userId;
+      const seller = actor.role === 'seller' && actor.storeId === order.store_id;
+      if (!isBuyer && !seller) throw new Error('Pesanan tidak ditemukan.');
       if (body.action === 'advance_status') {
         if (order.payment_status === 'WAITING_AGENT_CASH') {
           throw new Error('Pesanan ini menunggu setoran tunai di Loket Mitra Warung / BUMDes terlebih dahulu.');
         }
 
         const currentIdx = STATUS_FLOW.indexOf(order.order_status);
-        const nextStatus =
-          body.target_status ||
-          STATUS_FLOW[Math.min(STATUS_FLOW.length - 1, Math.max(0, currentIdx) + 1)];
+        const nextStatus = body.target_status || STATUS_FLOW[currentIdx + 1];
+        if (currentIdx < 0 || !nextStatus || (nextStatus !== STATUS_FLOW[currentIdx + 1] && nextStatus !== 'SELESAI') ||
+            (nextStatus === 'SELESAI' && (!isBuyer || order.order_status === 'SELESAI'))) {
+          throw new Error('Perubahan status tidak diizinkan.');
+        }
 
         const tracking =
           order.tracking_number || `RESI-NUSA-${Date.now().toString().slice(-6)}`;
@@ -114,6 +122,8 @@ export async function PATCH(
       }
 
       if (body.action === 'submit_review') {
+        if (!isBuyer || order.order_status !== 'SELESAI' || order.is_reviewed) throw new Error('Pesanan tidak dapat diulas.');
+        if (!Number.isInteger(body.rating) || body.rating < 1 || body.rating > 5) throw new Error('Rating tidak valid.');
         const rating = Math.min(5, Math.max(1, Number(body.rating || 5)));
         const comment = (body.comment || 'Produk UMKM daerah sangat mantap & sesuai!').trim();
         const buyer = db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId);

@@ -1,9 +1,11 @@
+import { failure, validBody } from '@/lib/access';
 import { NextResponse } from 'next/server';
 
 export const runtime = 'nodejs';
 
 export async function POST(req: Request) {
-  const body = await req.json();
+  const body = await req.json().catch(() => null);
+  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
   const keywords = (body.keywords || 'Kopi Arabika Sangrai Kayu Bakar').trim();
   const origin = (body.origin || 'Kab. Aceh Tengah, Aceh').trim();
   const culturalTag = body.cultural_tag || 'Rempah_Bumi';

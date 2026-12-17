@@ -1,11 +1,13 @@
+import { authorize, failure, validBody } from '@/lib/access';
 import { NextResponse } from 'next/server';
 import { getDb, withTransaction } from '@/lib/db';
-import { getSessionUserId } from '@/lib/auth';
 import { dispatchWhatsAppNotification } from '@/lib/whatsapp';
 
 export const runtime = 'nodejs';
 
 export async function GET(req: Request) {
+  const actor = await authorize('mitra');
+  if (actor instanceof NextResponse) return actor;
   const db = getDb();
   const { searchParams } = new URL(req.url);
   const code = (searchParams.get('code') || '').trim().toUpperCase();
@@ -40,8 +42,11 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const mitraUserId = await getSessionUserId();
-  const body = await req.json();
+  const actor = await authorize('mitra');
+  if (actor instanceof NextResponse) return actor;
+  const mitraUserId = actor.userId;
+  const body = await req.json().catch(() => null);
+  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
   const cashCode = (body.cash_agent_code || '').trim().toUpperCase();
 
   if (!cashCode) {
@@ -63,7 +68,7 @@ export async function POST(req: Request) {
       if (!order) {
         throw new Error(`Kode Setor Tunai "${cashCode}" tidak ditemukan.`);
       }
-      if (order.payment_status === 'PAID') {
+      if (order.payment_status !== 'WAITING_AGENT_CASH') {
         throw new Error(`Kode "${cashCode}" sudah dilunasi sebelumnya.`);
       }
 
@@ -130,7 +135,7 @@ export async function POST(req: Request) {
       recipientName: settled.storeName,
       eventType: 'CASH_IN_SETTLED',
       message: `*[NUSARAYA - SETOR TUNai AGEN LUNAS]* ✅\nPesanan *${settled.orderCode}* dari *${settled.buyerName}* sebesar *Rp ${settled.amountCollected.toLocaleString('id-ID')}* telah dibayar TUNAI melalui Loket Mitra Warung/BUMDes (Kode: ${settled.cashCode}). Silakan segera kemas pesanan!`,
-    });
+    }).catch(() => console.error('cash_in_outbox_failed', { orderId: settled.orderId }));
 
     return NextResponse.json({ ok: true, settled });
   } catch (err: any) {

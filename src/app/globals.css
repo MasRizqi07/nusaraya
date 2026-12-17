@@ -4,15 +4,124 @@
 
 @layer base {
   body {
-    @apply bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased;
+    @apply bg-white text-[#162b25] dark:bg-slate-950 dark:text-slate-100 antialiased;
+    font-family: "Segoe UI", system-ui, sans-serif;
+    overflow-wrap: anywhere;
+  }
+  main, .grid > *, input, select { min-width: 0; }
+  button, a, input, select, textarea { scroll-margin-top: 10rem; }
+  :focus-visible { outline: 3px solid #e47710; outline-offset: 3px; }
+  [id] { scroll-margin-top: 10rem; }
+  @media (min-width: 768px) { [id] { scroll-margin-top: 8rem; } }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition-duration: 0s !important; animation-duration: 0s !important; }
   }
 }
-
-/* Smooth horizontal scrollbars for regional tabs & voucher strips */
-.no-scrollbar::-webkit-scrollbar {
-  display: none;
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { scrollbar-width: none; }
+.market-width { width: min(91%, 1240px); margin-inline: auto; }
+.market-hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: 22px;
+  height: clamp(290px, 25.8vw, 352px);
+  background: #ffe3b3;
+  color: #034e3d;
+  display: flex;
+  align-items: center;
 }
-.no-scrollbar {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
+.market-hero > img {
+  position: absolute;
+  z-index: -2;
+  right: 0;
+  height: 100%;
+  width: 93%;
+  object-fit: fill;
+}
+.market-hero::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: linear-gradient(95deg, #ffedca 0%, #ffebc7ed 20%, #ffe9c093 33%, transparent 54%);
+}
+.hero-copy { padding-left: 5%; }
+.hero-copy h1 {
+  font-size: clamp(34px, 3.85vw, 53px);
+  line-height: 1.07;
+  font-weight: 800;
+  letter-spacing: -.05em;
+  margin: 14px 0 24px;
+}
+.market-hero > div:last-child button {
+  padding: 8px;
+  border-radius: 100%;
+  background: #fff;
+  color: #164c3b;
+}
+.market-hero > div:last-child button:hover { background: #e2f7e9; }
+.market-hero.lite { height: 220px; }
+.market-hero.lite h1 { font-size: 30px; margin: 6px 0 12px; }
+.market-hero.lite [aria-pressed] span { background-color: #00674b; opacity: .4; }
+.market-hero.lite [aria-pressed=true] span { opacity: 1; }
+.shortcut {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  font-weight: 600;
+  font-size: 13px;
+  gap: 10px;
+}
+.shortcut-icon {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 18px;
+  transition: transform .2s ease;
+}
+.shortcut:hover .shortcut-icon { transform: translateY(-3px); }
+.sale-row {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: calc((100% - 80px) / 5);
+  gap: 20px;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+}
+.sale-row > * { scroll-snap-align: start; }
+.product-tile { transition: border-color .2s; }
+.product-tile:hover { border-color: #49a78a; }
+#katalog-utama select {
+  @apply rounded-xl py-2 px-3 font-semibold text-sm border border-stone-200 dark:border-slate-700 dark:bg-slate-900;
+  max-width: 100%;
+}
+@media (max-width: 1023px) {
+  .sale-row { grid-auto-columns: 27%; gap: 14px; }
+  .market-hero > img { width: 100%; object-fit: cover; object-position: 68% center; }
+  .market-hero::before { background: linear-gradient(95deg, #ffedca 0%, #ffe9c3ec 27%, transparent 66%); }
+  .shortcut { font-size: 12px; }
+}
+@media (max-width: 767px) {
+  .market-width { width: calc(100% - 28px); }
+  .market-hero { height: clamp(325px, 72vw, 380px); border-radius: 16px; align-items: start; }
+  .hero-copy { padding: 24px 0 0 6%; }
+  .hero-copy h1 { font-size: clamp(27px, 6.9vw, 36px); margin: 10px 0 14px; }
+  .hero-copy button { padding: 10px 15px; }
+  .market-hero > img { height: 76%; top: auto; bottom: 0; object-position: 85% center; }
+  .market-hero::before { background: linear-gradient(#ffe2af 24%, transparent 56%), linear-gradient(140deg,#ffe2af 24%,transparent 64%); }
+  .shortcut { font-size: 11px; gap: 6px; }
+  .shortcut-icon { width: 46px; height: 46px; border-radius: 15px; }
+  .shortcut-icon svg { width: 24px; }
+  .sale-row { grid-auto-columns: max(157px, 41%); gap: 12px; }
+}
+@media (max-width: 365px) {
+  .market-width h2:has(+ [role=timer]) { font-size: 15px; }
+  .market-width [role=timer] + button { font-size: 10px; gap: 0; }
+  .market-width [role=timer] b { padding-inline: 4px; }
+  .shortcut { font-size: 10px; }
+  .market-hero.lite h1 { font-size: 25px; }
+  .product-tile button { padding-inline: 3px; }
 }

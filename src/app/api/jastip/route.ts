@@ -1,3 +1,4 @@
+import { authorize, failure, validBody } from '@/lib/access';
 import { NextResponse } from 'next/server';
 import { getDb, withTransaction } from '@/lib/db';
 import { getSessionUserId } from '@/lib/auth';
@@ -37,14 +38,20 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const userId = await getSessionUserId();
-  const body = await req.json();
+  const actor = await authorize();
+  if (actor instanceof NextResponse) return actor;
+  const userId = actor.userId;
+  const body = await req.json().catch(() => null);
+  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
 
   if (body.action === 'create_trip') {
     const db = getDb();
     const user = db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId);
-    const capacity = Math.max(1, Number(body.capacity_kg || 6));
-    const fee = Math.max(5000, Number(body.fee_per_kg || 20000));
+    const capacity = body.capacity_kg;
+    const fee = body.fee_per_kg;
+    if (!Number.isSafeInteger(capacity) || capacity < 1 || !Number.isSafeInteger(fee) || fee < 5000) {
+      return failure('Kapasitas atau tarif tidak valid.');
+    }
 
     const ins = db
       .prepare(
@@ -72,6 +79,10 @@ export async function POST(req: Request) {
   }
 
   if (body.action === 'request_jastip') {
+    if (!Number.isSafeInteger(body.weight_kg) || body.weight_kg < 1 ||
+        !Number.isSafeInteger(body.estimated_item_budget) || body.estimated_item_budget < 15000) {
+      return failure('Berat atau anggaran tidak valid.');
+    }
     try {
       const booking = withTransaction((db) => {
         const user = db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId);
@@ -80,12 +91,12 @@ export async function POST(req: Request) {
           .get(Number(body.trip_id));
         if (!trip) throw new Error('Rute pelancong tidak ditemukan.');
 
-        const weightKg = Math.max(1, Number(body.weight_kg || 1));
+        const weightKg = body.weight_kg;
         if (trip.remaining_kg < weightKg) {
           throw new Error(`Sisa kuota bagasi pelancong hanya ${trip.remaining_kg} kg.`);
         }
 
-        const itemBudget = Math.max(15000, Number(body.estimated_item_budget || 75000));
+        const itemBudget = body.estimated_item_budget;
         const jastipFee = trip.fee_per_kg * weightKg;
         const totalEscrow = itemBudget + jastipFee;
 

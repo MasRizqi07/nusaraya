@@ -1,6 +1,6 @@
+import { authorize, failure, validBody } from '@/lib/access';
 import { NextResponse } from 'next/server';
 import { getDb, withTransaction } from '@/lib/db';
-import { getSessionUserId } from '@/lib/auth';
 
 export const runtime = 'nodejs';
 
@@ -42,11 +42,12 @@ function computeDynamicScore(store: any) {
 }
 
 export async function GET() {
+  const actor = await authorize('seller');
+  if (actor instanceof NextResponse) return actor;
   const db = getDb();
-  const userId = await getSessionUserId();
+  const userId = actor.userId;
   const store =
-    db.prepare(`SELECT * FROM stores WHERE owner_id = ?`).get(userId) ||
-    db.prepare(`SELECT * FROM stores WHERE id = 1`).get();
+    db.prepare(`SELECT * FROM stores WHERE owner_id = ?`).get(userId);
 
   const scoring = computeDynamicScore(store);
   const loans = db
@@ -57,19 +58,24 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  const userId = await getSessionUserId();
-  const body = await req.json();
+  const actor = await authorize('seller');
+  if (actor instanceof NextResponse) return actor;
+  const userId = actor.userId;
+  const body = await req.json().catch(() => null);
+  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
 
-  const amount = Math.max(500000, Number(body.amount || 5000000));
-  const tenorMonths = Math.max(1, Number(body.tenor_months || 3));
+  const amount = body.amount;
+  const tenorMonths = body.tenor_months;
+  if (!Number.isSafeInteger(amount) || amount < 500000 || !Number.isSafeInteger(tenorMonths) || tenorMonths < 1 || tenorMonths > 60) {
+    return failure('Nominal atau tenor tidak valid.');
+  }
   const schemeName =
     body.scheme_name || 'Talangan Modal Panen & Produksi UMKM (Bunga Mikro 0.5%/bln)';
 
   try {
     const loan = withTransaction((db) => {
       const store =
-        db.prepare(`SELECT * FROM stores WHERE owner_id = ?`).get(userId) ||
-        db.prepare(`SELECT * FROM stores WHERE id = 1`).get();
+        db.prepare(`SELECT * FROM stores WHERE owner_id = ?`).get(userId);
       const scoring = computeDynamicScore(store);
 
       if (amount > scoring.availableLimit) {

@@ -7,6 +7,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "typecheck": "tsc --noEmit --incremental false",
+    "lint": "tsc --noEmit --incremental false --noUnusedLocals --noUnusedParameters --noFallthroughCasesInSwitch --allowUnreachableCode false && node --check public/sw.js && node --check scripts/smoke-test.mjs",
+    "test": "npm run test:smoke",
     "test:smoke": "node scripts/smoke-test.mjs"
   },
   "dependencies": {

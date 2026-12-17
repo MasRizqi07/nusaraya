@@ -3,6 +3,7 @@
   "short_name": "NusaRaya",
   "description": "Marketplace UMKM 38 Provinsi, Logistik Hiper-Lokal Ojek Desa & Hub BUMDes, PPOB, Mitra Warung, dan Jastip Pelancong.",
   "start_url": "/",
+  "icons": [{ "src": "/nusa.svg", "sizes": "any", "type": "image/svg+xml" }],
   "display": "standalone",
   "background_color": "#064e3b",
   "theme_color": "#059669"

@@ -1,15 +1,19 @@
+import { authorize, failure, validBody } from '@/lib/access';
 import { NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-import { getSessionUserId } from '@/lib/auth';
 
 export const runtime = 'nodejs';
 
 export async function POST(req: Request) {
+  const actor = await authorize();
+  if (actor instanceof NextResponse) return actor;
   const db = getDb();
-  const userId = await getSessionUserId();
-  const { product_id } = await req.json();
-  const pid = Number(product_id);
+  const userId = actor.userId;
+  const body = await req.json().catch(() => null);
+  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
+  const pid = Number(body.product_id);
 
+  if (!db.prepare('SELECT id FROM products WHERE id = ?').get(pid)) return failure('Produk tidak ditemukan.', 404);
   const existing = db
     .prepare(`SELECT id FROM wishlist_items WHERE user_id = ? AND product_id = ?`)
     .get(userId, pid);

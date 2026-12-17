@@ -10,7 +10,8 @@ export function parseWholesaleTiers(tiersJson?: string | null): WholesaleTier[] 
     const parsed = JSON.parse(tiersJson);
     if (!Array.isArray(parsed)) return [];
     return parsed
-      .filter((t) => typeof t.minQty === 'number' && typeof t.price === 'number')
+      .filter(t => t && Number.isSafeInteger(t.minQty) && t.minQty > 0 &&
+        Number.isSafeInteger(t.price) && t.price > 0 && (t.label === undefined || typeof t.label === 'string'))
       .sort((a, b) => a.minQty - b.minQty);
   } catch {
     return [];
@@ -29,8 +30,7 @@ export function resolveUnitPrice(
   tiers: WholesaleTier[];
 } {
   const tiers = parseWholesaleTiers(tiersJson);
-  const desc = [...tiers].sort((a, b) => b.minQty - a.minQty);
-  const matched = desc.find((t) => qty >= t.minQty);
+  const matched = tiers.findLast(t => qty >= t.minQty);
   if (matched && matched.price < basePrice) {
     return {
       unitPrice: matched.price,

@@ -1,6 +1,7 @@
+import { authorize, failure, validBody } from '@/lib/access';
+import { productPhoto } from '@/lib/catalog';
 import { NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-import { getSessionUserId } from '@/lib/auth';
 import { parseWholesaleTiers } from '@/lib/pricing';
 
 export const runtime = 'nodejs';
@@ -51,6 +52,7 @@ export async function GET(
   return NextResponse.json({
     product: {
       ...product,
+      image_url: productPhoto(product.sku, product.image_url),
       wholesale_tiers: parseWholesaleTiers(product.wholesale_tiers_json),
       variants: JSON.parse(product.variants_json || '["Standar"]'),
     },
@@ -64,10 +66,20 @@ export async function PATCH(
   req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const actor = await authorize('seller');
+  if (actor instanceof NextResponse) return actor;
   const db = getDb();
   const { id } = await context.params;
-  const body = await req.json();
+  const body = await req.json().catch(() => null);
+  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
 
+  if (!db.prepare('SELECT id FROM products WHERE id = ? AND store_id = ?').get(Number(id), actor.storeId)) {
+    return failure('Produk tidak ditemukan.', 404);
+  }
+  if ((body.price !== undefined && (!Number.isSafeInteger(body.price) || body.price < 1 || body.price > 1e10)) ||
+      (body.stock !== undefined && (!Number.isSafeInteger(body.stock) || body.stock < 0 || body.stock > 100000))) {
+    return failure('Harga atau stok tidak valid.');
+  }
   db.prepare(
     `UPDATE products
      SET price = COALESCE(?, price),
@@ -94,12 +106,16 @@ export async function POST(
   req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const actor = await authorize();
+  if (actor instanceof NextResponse) return actor;
   const db = getDb();
   const { id } = await context.params;
-  const userId = await getSessionUserId();
+  const userId = actor.userId;
   const user = db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId);
-  const body = await req.json();
+  const body = await req.json().catch(() => null);
+  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
 
+  if (!db.prepare('SELECT id FROM products WHERE id = ?').get(Number(id))) return failure('Produk tidak ditemukan.', 404);
   if (body.action === 'ask') {
     if (!body.question?.trim()) {
       return NextResponse.json({ error: 'Pertanyaan kosong' }, { status: 400 });

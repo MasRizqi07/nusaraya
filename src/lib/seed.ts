@@ -1,10 +1,11 @@
+import { randomBytes } from 'node:crypto';
 import { hashPassword } from './auth';
 
 export function seedNusaRayaDatabase(db: any) {
   const countRow = db.prepare('SELECT COUNT(*) as cnt FROM users').get();
   if (countRow && countRow.cnt > 0) return;
 
-  const pwHash = hashPassword('nusaraya123');
+  const pwHash = hashPassword(randomBytes(32).toString('hex'));
 
   // 1. Seed 4 Demo Ecosystem Accounts
   const insertUser = db.prepare(`

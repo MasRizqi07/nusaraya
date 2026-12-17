@@ -1,31 +1,66 @@
-const CACHE_NAME = 'nusaraya-offline-v1';
-const PRECACHE_URLS = ['/', '/manifest.json'];
+const CACHE = 'nusaraya-offline-v2';
+const SHELL = ['/', '/nusa.svg', '/manifest.json'];
 
 self.addEventListener('install', (event) => {
-  self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS).catch(() => {}))
+    (async () => {
+      const cache = await caches.open(CACHE);
+      await cache.addAll(SHELL);
+      await self.skipWaiting();
+    })()
   );
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    (async () => {
+      await caches.delete('nusaraya-offline-v1');
+      await self.clients.claim();
+    })()
+  );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data?.type !== 'CACHE_SHELL' || !Array.isArray(event.data.assets)) return;
+  const files = event.data.assets.filter(
+    (path) =>
+      path === '/terraces.webp' ||
+      (typeof path === 'string' &&
+        /^\/_next\/static\/[\w./%\[\]-]+\.(css|js)$/.test(path) &&
+        !path.includes('..'))
+  );
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(files)));
 });
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
+  const { origin, pathname, search } = new URL(request.url);
+  if (origin !== self.location.origin || search || request.headers.has('RSC')) return;
 
-  const url = new URL(request.url);
-  if (url.pathname.startsWith('/api/products') || url.pathname === '/') {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          return response;
-        })
-        .catch(() => caches.match(request))
-    );
-  }
+  const home = pathname === '/' && request.mode === 'navigate';
+  const asset =
+    pathname.startsWith('/_next/static/') ||
+    pathname.startsWith('/catalog/') ||
+    ['/nusa.svg', '/manifest.json', '/terraces.webp'].includes(pathname);
+  if (!home && !asset) return;
+
+  const response = (async () => {
+    const cache = await caches.open(CACHE);
+    const cached = await cache.match(pathname, { ignoreVary: true });
+    if (cached && (!self.navigator.onLine || pathname.startsWith('/_next/static/'))) return cached;
+    try {
+      const fresh = await fetch(request);
+      if (fresh.ok) {
+        const copy = fresh.clone();
+        event.waitUntil(
+          cache.put(pathname, copy).catch((error) => console.warn('Cache unavailable', error.name))
+        );
+      }
+      return fresh;
+    } catch {
+      return cached || Response.error();
+    }
+  })();
+  event.respondWith(response);
 });

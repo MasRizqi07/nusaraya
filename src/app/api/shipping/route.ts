@@ -1,3 +1,4 @@
+import { failure, validBody } from '@/lib/access';
 import { NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { getSessionUserId } from '@/lib/auth';
@@ -9,9 +10,11 @@ export async function POST(req: Request) {
   const db = getDb();
   const userId = await getSessionUserId();
   const buyer = db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId);
-  const body = await req.json();
+  const body = await req.json().catch(() => null);
+  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
 
-  const qty = Math.max(1, Number(body.qty || 1));
+  const qty = body.qty ?? 1;
+  if (!Number.isSafeInteger(qty) || qty < 1 || qty > 100000) return failure('Jumlah tidak valid.');
   let storeKabupaten = body.storeKabupaten || 'Kab. Aceh Tengah';
   let storeProvince = body.storeProvince || 'Aceh';
   let storeIsland = body.storeIsland || 'Sumatera';
@@ -31,15 +34,14 @@ export async function POST(req: Request) {
          FROM products p JOIN stores s ON s.id = p.store_id WHERE p.id = ?`
       )
       .get(Number(body.product_id));
-    if (row) {
-      storeKabupaten = row.kabupaten;
-      storeProvince = row.province;
-      storeIsland = row.island;
-      storeHubName = row.hub_name;
-      actualWeight = row.weight_gram * qty;
-      volumetricWeight =
-        calculateVolumetricGram(row.length_cm, row.width_cm, row.height_cm) * qty;
-    }
+    if (!row) return failure('Produk tidak ditemukan.', 404);
+    storeKabupaten = row.kabupaten;
+    storeProvince = row.province;
+    storeIsland = row.island;
+    storeHubName = row.hub_name;
+    actualWeight = row.weight_gram * qty;
+    volumetricWeight =
+      calculateVolumetricGram(row.length_cm, row.width_cm, row.height_cm) * qty;
   }
 
   const analysis = calculateSmartShippingOptions({

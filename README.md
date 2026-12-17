@@ -1,15 +1,23 @@
 # NusaRaya — Super-App E-Commerce, Logistik Hiper-Lokal & Pemberdayaan Ekonomi Daerah Indonesia
 
-Aplikasi web **Full-Stack Production-Ready** yang memadukan pengalaman marketplace besar Indonesia (Tokopedia, Shopee, Bukalapak, Lazada) dengan **5 Pilar Inovasi Khusus Daerah 38 Provinsi Indonesia**.
+Marketplace UMKM berbasis Next.js App Router, React, TypeScript, Tailwind CSS dan SQLite. Tahap saat ini adalah **prototipe lokal dengan simulasi transaksi**. Katalog awal memuat 19 produk dari 8 toko. Foto ilustratif buatan AI dipakai untuk data contoh. Dua produk kopi berbagi ilustrasi.
 
-## Cara Menjalankan Proyek
+## Menjalankan aplikasi
 
-```powershell
-cd "D:\MY CODE\nusaraya"
-npm run dev
-```
+Gunakan Node.js yang menyediakan `node:sqlite` tanpa flag. Pengujian lokal memakai Node.js 26.12.1. Dari root proyek, jalankan `npm ci` bila dependensi belum tersedia, kemudian `npm run dev`. Buka [localhost](http://localhost:3000).
 
-Buka **`http://localhost:3000`** di browser. Database SQLite (`data/nusaraya.db`) beserta seluruh produk UMKM 6 Kepulauan, voucher, rute Jastip, kasbon warung, dan 4 akun ekosistem otomatis terinisialisasi saat pertama dijalankan.
+- Pengembangan mengaktifkan mode demo dan memilih pembeli contoh secara otomatis. Gunakan menu akun untuk berpindah ke penjual, mitra, atau admin. Set `NUSARAYA_DEMO=0` untuk menonaktifkannya.
+- `npm start` setelah build menonaktifkan demo secara default. Pendaftaran mandiri tersedia bagi pembeli dan penjual. Gunakan `NUSARAYA_DEMO=1` hanya pada pratinjau lokal yang terisolasi. Jangan gunakan data pribadi atau kredensial layanan nyata dalam demo.
+- Database memakai `data/nusaraya.db`. `NUSARAYA_DATA_DIR` memilih direktori terpisah. Perubahan skema menambahkan indeks. Data awal hanya diisi jika tabel pengguna kosong.
+- `NUSARAYA_AUTH_SECRET` menerima kunci acak minimal 32 byte. Tanpa kunci yang memenuhi syarat, sesi hanya berlaku selama proses berjalan. Cookie sesi non-demo pada build produksi memerlukan HTTPS atau localhost.
+- Webhook WhatsApp hanya digunakan jika `WHATSAPP_API_URL` dan `WHATSAPP_API_TOKEN` tersedia. Tanpa konfigurasi, periksa outbox lokal. Waktu tunggu webhook adalah lima detik.
+- Pembayaran, QRIS, VA, saldo, PPOB, pembiayaan, logistik, sertifikasi, dan pembuatan teks masih menggunakan logika simulasi, termasuk saat akun demo dinonaktifkan. Aplikasi belum siap untuk uang atau data pelanggan nyata.
+
+## Verifikasi
+
+Jalankan `npm run typecheck`, `npm run lint`, `npm run build`, lalu `npm test`. Pemeriksaan lint bawaan menggunakan TypeScript dan pemeriksaan sintaks Node. Uji integrasi menjalankan dua server lokal secara bergantian, masing-masing dengan database sementara dan webhook nonaktif. Uji mencakup checkout bersamaan, stok lintas varian, kuota voucher, harga grosir, pencairan satu kali, dan pendaftaran non-demo.
+
+Service worker aktif pada build produksi. Untuk menguji offline, buka beranda secara online dahulu, tunggu daftar produk, matikan jaringan lalu muat ulang. Hanya katalog yang ditujukan untuk dibaca offline. Harga dan stok diperiksa lagi saat checkout.
 
 ## 5 Pilar Fitur Utama
 

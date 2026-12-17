@@ -1,15 +1,19 @@
+import { authorize, failure, validBody } from '@/lib/access';
+import { productPhoto } from '@/lib/catalog';
+import type { CartGroup } from '@/lib/checkout';
 import { NextResponse } from 'next/server';
-import { getDb } from '@/lib/db';
-import { getSessionUserId } from '@/lib/auth';
+import { getDb, withTransaction } from '@/lib/db';
 import { resolveUnitPrice } from '@/lib/pricing';
 import { calculateSmartShippingOptions, calculateVolumetricGram } from '@/lib/shipping';
 
 export const runtime = 'nodejs';
 
 export async function GET() {
+  const actor = await authorize();
+  if (actor instanceof NextResponse) return actor;
   const db = getDb();
-  const userId = await getSessionUserId();
-  const buyer = db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId);
+  const userId = actor.userId;
+  const buyer = db.prepare(`SELECT id, name, phone_wa, address, kabupaten, province, island FROM users WHERE id = ?`).get(userId);
 
   const rows = db
     .prepare(
@@ -26,7 +30,7 @@ export async function GET() {
     )
     .all(userId);
 
-  const groupsMap = new Map<number, any>();
+  const groupsMap = new Map<number, Omit<CartGroup, 'shippingAnalysis' | 'subtotal' | 'wholesaleSavings'>>();
 
   for (const r of rows) {
     const pricing = resolveUnitPrice(r.price, r.wholesale_tiers_json, r.qty);
@@ -52,7 +56,7 @@ export async function GET() {
       is_cod_supported: Boolean(r.is_cod_supported),
       image_emoji: r.image_emoji,
       image_gradient: r.image_gradient,
-      image_url: r.image_url,
+      image_url: productPhoto(r.sku, r.image_url),
     };
 
     if (!groupsMap.has(r.store_id)) {
@@ -67,17 +71,17 @@ export async function GET() {
         items: [],
       });
     }
-    groupsMap.get(r.store_id).items.push(item);
+    groupsMap.get(r.store_id)!.items.push(item);
   }
 
-  const storeGroups = Array.from(groupsMap.values()).map((g) => {
-    const activeItems = g.items.filter((i: any) => i.selected);
+  const storeGroups: CartGroup[] = Array.from(groupsMap.values()).map((g) => {
+    const activeItems = g.items.filter(i => i.selected);
     const totalActualWeightGram = activeItems.reduce(
-      (acc: number, i: any) => acc + i.weight_gram * i.qty,
+      (acc, i) => acc + i.weight_gram * i.qty,
       0
     );
     const totalVolumetricWeightGram = activeItems.reduce(
-      (acc: number, i: any) => acc + i.volumetric_gram * i.qty,
+      (acc, i) => acc + i.volumetric_gram * i.qty,
       0
     );
     const shippingAnalysis = calculateSmartShippingOptions({
@@ -93,8 +97,8 @@ export async function GET() {
     });
     return {
       ...g,
-      subtotal: activeItems.reduce((acc: number, i: any) => acc + i.line_total, 0),
-      wholesaleSavings: activeItems.reduce((acc: number, i: any) => acc + i.savings_total, 0),
+      subtotal: activeItems.reduce((acc, i) => acc + i.line_total, 0),
+      wholesaleSavings: activeItems.reduce((acc, i) => acc + i.savings_total, 0),
       shippingAnalysis,
     };
   });
@@ -103,39 +107,44 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  const actor = await authorize();
+  if (actor instanceof NextResponse) return actor;
   const db = getDb();
-  const userId = await getSessionUserId();
-  const body = await req.json();
+  const userId = actor.userId;
+  const body = await req.json().catch(() => null);
+  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
   const action = body.action || 'add';
 
-  if (action === 'add') {
-    const productId = Number(body.product_id);
-    const variant = body.variant || 'Standar';
-    const addQty = Math.max(1, Number(body.qty || 1));
-
-    const existing = db
-      .prepare(`SELECT id, qty FROM cart_items WHERE user_id = ? AND product_id = ? AND variant = ?`)
-      .get(userId, productId, variant);
-
-    if (existing) {
-      db.prepare(`UPDATE cart_items SET qty = qty + ?, selected = 1 WHERE id = ?`).run(addQty, existing.id);
-    } else {
-      db.prepare(
-        `INSERT INTO cart_items (user_id, product_id, variant, qty, selected) VALUES (?, ?, ?, ?, 1)`
-      ).run(userId, productId, variant, addQty);
-    }
-    return NextResponse.json({ ok: true });
-  }
-
-  if (action === 'update_qty') {
-    const cartId = Number(body.cart_id);
-    const qty = Number(body.qty);
-    if (qty <= 0) {
-      db.prepare(`DELETE FROM cart_items WHERE id = ? AND user_id = ?`).run(cartId, userId);
-    } else {
-      db.prepare(`UPDATE cart_items SET qty = ? WHERE id = ? AND user_id = ?`).run(qty, cartId, userId);
-    }
-    return NextResponse.json({ ok: true });
+  if (action === 'add' || action === 'update_qty') {
+    const qty = action === 'add' && body.qty === undefined ? 1 : body.qty;
+    if (!Number.isSafeInteger(qty) || qty < (action === 'add' ? 1 : 0)) return failure('Jumlah tidak valid.');
+    return withTransaction(tx => {
+      const current = action === 'update_qty'
+        ? tx.prepare('SELECT product_id, qty FROM cart_items WHERE user_id = ? AND id = ?').get(userId, Number(body.cart_id))
+        : null;
+      if (action === 'update_qty' && !current) return failure('Barang tidak ditemukan.', 404);
+      if (qty === 0) {
+        tx.prepare('DELETE FROM cart_items WHERE user_id = ? AND id = ?').run(userId, body.cart_id);
+        return NextResponse.json({ ok: true });
+      }
+      const id = current?.product_id ?? Number(body.product_id);
+      const product = tx.prepare('SELECT stock, is_preorder, preorder_quota, variants_json FROM products WHERE id = ?').get(id);
+      if (!product) return failure('Produk tidak ditemukan.', 404);
+      const available = product.is_preorder ? Math.min(product.stock, product.preorder_quota) : product.stock;
+      const { count } = tx.prepare('SELECT COALESCE(SUM(qty), 0) AS count FROM cart_items WHERE user_id = ? AND product_id = ?').get(userId, id);
+      if (count - (current?.qty ?? 0) + qty > available) return failure('Jumlah melebihi stok atau kuota produk.', 409);
+      if (current) {
+        tx.prepare('UPDATE cart_items SET qty = ? WHERE id = ? AND user_id = ?').run(qty, body.cart_id, userId);
+      } else {
+        const variants: string[] = JSON.parse(product.variants_json);
+        const variant = !body.variant || body.variant === 'Standar' ? variants[0] : body.variant;
+        if (!variant || !variants.includes(variant)) return failure('Varian tidak tersedia.');
+        tx.prepare(`INSERT INTO cart_items (user_id, product_id, variant, qty) VALUES (?, ?, ?, ?)
+          ON CONFLICT(user_id, product_id, variant) DO UPDATE SET qty = qty + excluded.qty, selected = 1`)
+          .run(userId, id, variant, qty);
+      }
+      return NextResponse.json({ ok: true });
+    });
   }
 
   if (action === 'toggle_select') {

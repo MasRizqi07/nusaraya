@@ -60,6 +60,7 @@ export async function dispatchWhatsAppNotification(
     try {
       const res = await fetch(webhookUrl, {
         method: 'POST',
+        signal: AbortSignal.timeout(5000),
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${webhookToken}`,

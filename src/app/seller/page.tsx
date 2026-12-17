@@ -13,6 +13,7 @@ import {
   Plus,
   Send,
 } from 'lucide-react';
+import { resolveUnitPrice } from '@/lib/pricing';
 import { useApp } from '@/context/AppContext';
 import { CULTURAL_CATEGORIES, formatRupiah } from '@/lib/format';
 
@@ -24,7 +25,8 @@ export default function SellerCenterPage() {
 
   // POS & Store Data
   const [posData, setPosData] = useState<any | null>(null);
-  const [posCart, setPosCart] = useState<{ product_id: number; title: string; price: number; qty: number }[]>([]);
+  const [processing, setProcessing] = useState(false);
+  const [posCart, setPosCart] = useState<{ product_id: number; title: string; price: number; tiers: string; qty: number }[]>([]);
   const [posCustomer, setPosCustomer] = useState('Pelanggan Toko Fisik (Walk-in)');
   const [posPayment, setPosPayment] = useState('TUNAI');
   const [cashReceived, setCashReceived] = useState(200000);
@@ -253,33 +255,43 @@ export default function SellerCenterPage() {
           i.product_id === prod.id ? { ...i, qty: Math.min(prod.stock, i.qty + 1) } : i
         );
       }
-      return [...prev, { product_id: prod.id, title: prod.title, price: prod.price, qty: 1 }];
+      return [...prev, { product_id: prod.id, title: prod.title, price: prod.price, tiers: prod.wholesale_tiers_json, qty: 1 }];
     });
   };
 
-  const posTotal = posCart.reduce((acc, i) => acc + i.price * i.qty, 0);
+  const pricedItems = posCart.map(item => ({
+    ...item,
+    price: resolveUnitPrice(item.price, item.tiers, item.qty).unitPrice,
+  }));
+  const posTotal = pricedItems.reduce((acc, i) => acc + i.price * i.qty, 0);
 
   const handlePosCheckout = async () => {
-    const res = await fetch('/api/pos', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'checkout_pos',
-        items: posCart,
-        customer_name: posCustomer,
-        payment_method: posPayment,
-        cash_received: Math.max(posTotal, cashReceived),
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast(data.error || 'Transaksi POS gagal', 'error');
-      return;
-    }
-    setLastPosReceipt(data.receipt);
-    setPosCart([]);
-    loadAllSellerData();
-    showToast('Transaksi POS sukses! Stok Marketplace otomatis tersinkronisasi.');
+    if (processing) return;
+    setProcessing(true);
+    try {
+      const res = await fetch('/api/pos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'checkout_pos',
+          items: posCart.map(({ product_id, qty }) => ({ product_id, qty })),
+          expected_total: posTotal,
+          customer_name: posCustomer,
+          payment_method: posPayment,
+          cash_received: posPayment === 'TUNAI' ? cashReceived : posTotal,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || 'Transaksi POS gagal', 'error');
+        return;
+      }
+      setLastPosReceipt(data.receipt);
+      setPosCart([]);
+      loadAllSellerData();
+      showToast('Transaksi POS sukses! Stok Marketplace otomatis tersinkronisasi.');
+    } catch { showToast('Periksa riwayat kasir sebelum mencoba lagi.', 'error'); }
+    finally { setProcessing(false); }
   };
 
   const handleRecordCashflow = async (e: React.FormEvent) => {
@@ -443,7 +455,6 @@ export default function SellerCenterPage() {
               <div className="p-2 rounded-2xl border bg-slate-50 dark:bg-slate-800">
                 <div className="font-bold mb-1 text-slate-500">Sebelum (Foto Mentah)</div>
                 {rawImagePreview ? (
-                  // eslint-disable-next-line @next/next/no-img-element
                   <img src={rawImagePreview} alt="Raw" className="w-full h-36 object-cover rounded-xl" />
                 ) : (
                   <div className="h-36 flex items-center justify-center text-slate-400">
@@ -456,7 +467,6 @@ export default function SellerCenterPage() {
                   Sesudah (Studio WebP)
                 </div>
                 {enhancedImageWebp ? (
-                  // eslint-disable-next-line @next/next/no-img-element
                   <img
                     src={enhancedImageWebp}
                     alt="Enhanced"
@@ -749,7 +759,7 @@ export default function SellerCenterPage() {
               </div>
             ) : (
               <div className="space-y-2 text-xs">
-                {posCart.map((it) => (
+                {pricedItems.map((it) => (
                   <div key={it.product_id} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800">
                     <div>
                       <div className="font-bold">{it.title}</div>
@@ -792,7 +802,7 @@ export default function SellerCenterPage() {
                 </select>
                 <input
                   type="number"
-                  value={cashReceived}
+                  disabled={posPayment !== 'TUNAI'} value={cashReceived}
                   onChange={(e) => setCashReceived(Number(e.target.value))}
                   placeholder="Uang Diterima"
                   className="p-2.5 rounded-xl border dark:bg-slate-800 font-bold"
@@ -806,13 +816,13 @@ export default function SellerCenterPage() {
                 </div>
                 <div className="flex justify-between text-emerald-700 dark:text-emerald-300 font-black">
                   <span>Kembalian Tunai:</span>
-                  <span>{formatRupiah(Math.max(0, cashReceived - posTotal))}</span>
+                  <span>{formatRupiah(posPayment === 'TUNAI' ? Math.max(0, cashReceived - posTotal) : 0)}</span>
                 </div>
               </div>
 
               <button
                 onClick={handlePosCheckout}
-                disabled={posCart.length === 0}
+                disabled={processing || posCart.length === 0 || (posPayment === 'TUNAI' && cashReceived < posTotal)}
                 className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white font-black"
               >
                 Selesaikan Kasir POS & Sinkronkan Stok Online

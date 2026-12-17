@@ -1,9 +1,12 @@
+import { authorize, failure, validBody } from '@/lib/access';
 import { NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 
 export const runtime = 'nodejs';
 
 export async function GET() {
+  const actor = await authorize('admin');
+  if (actor instanceof NextResponse) return actor;
   const db = getDb();
 
   const stores = db.prepare(`SELECT * FROM stores ORDER BY id ASC`).all();
@@ -34,8 +37,11 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  const actor = await authorize('admin');
+  if (actor instanceof NextResponse) return actor;
   const db = getDb();
-  const body = await req.json();
+  const body = await req.json().catch(() => null);
+  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
 
   if (body.action === 'certify_store') {
     db.prepare(
