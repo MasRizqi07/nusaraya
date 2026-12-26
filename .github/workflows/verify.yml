@@ -1,10 +1,13 @@
 name: Verify NusaRaya
+
 on:
   push:
     branches: [main]
   pull_request:
+
 permissions:
   contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -24,3 +27,6 @@ jobs:
       - run: npm run lint
       - run: npm run build
       - run: npm test
+      # Fail CI on critical vulnerabilities; upstream next@15.5 bundled postcss high advisory
+      # requires a breaking upgrade to next@16.x and is tracked in README.md.
+      - run: npm audit --audit-level=critical

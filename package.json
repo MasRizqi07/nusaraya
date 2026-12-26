@@ -2,7 +2,7 @@
   "name": "nusaraya-superapp",
   "version": "1.0.0",
   "private": true,
-  "description": "NusaRaya — Super-App E-Commerce, Logistik Hiper-Lokal, PPOB & Pemberdayaan Ekonomi Daerah 38 Provinsi Indonesia",
+  "description": "NusaRaya: Marketplace UMKM regional, logistik lokal, PPOB, dan ekonomi daerah berbasis Next.js dan SQLite",
   "scripts": {
     "dev": "next dev",
     "build": "next build",

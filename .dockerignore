@@ -1,0 +1,8 @@
+.git
+.github/modernize
+node_modules
+.next
+data
+docs/screenshots
+.env*.local
+npm-debug.log*
