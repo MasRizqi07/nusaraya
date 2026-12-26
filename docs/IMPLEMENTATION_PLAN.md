@@ -141,7 +141,7 @@ Every P0 item follows TDD/repro discipline: reproduce -> root cause -> failing r
 - Fix hero image `object-fit: cover` (`object-position`) in `globals.css` and add explicit `width`/`height`/`aspect-ratio` + `fetchPriority="high"` on `/product/[id]` hero `<img>` (R-40).
 
 ### P1-05. Anti-Slop Visual & Copywriting Cleanup (R-02, R-04, R-15, R-16, R-17, R-36, R-38)
-- Remove all 12+ em dashes (`—`) from UI, metadata, and docs.
+- Remove all 12+ em dashes (`U+2014`) from UI, metadata, and docs.
 - Remove decorative emojis from UI headings, buttons, tabs, badges, and `<option>` elements; replace with intentional `lucide-react` icons (`aria-hidden="true"`).
 - Replace identical dark-gradient portal hero templates (`/seller`, `/mitra`, `/jastip`, `/admin`) with cohesive Editorial Nusantara workspace headers using `DESIGN.md` tokens.
 - Replace fake static-div QRIS grid & fabricated NMID with an honest simulation preview box clearly stating "Simulasi QRIS Lokal".

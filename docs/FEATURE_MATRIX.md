@@ -1,106 +1,109 @@
-# NusaRaya Feature Matrix (Phase 0 Discovery Baseline)
+# NusaRaya Feature Matrix (Post-Overhaul Verified State)
 
-Baseline repository snapshot captured before overhaul changes.
+Inventaris lengkap seluruh halaman, komponen antarmuka, endpoint API, dan infrastruktur NusaRaya setelah proses finishing & overhaul pada branch `overhaul/finishing-nusaraya`.
 
-- **Branch:** `overhaul/finishing-nusaraya` (branched from `main` @ `4bfabcc8845cb87b5904da332bd42dc985c5ed68`)
-- **Baseline commit on branch:** `9f9c653efcdbe19adc20101e2d1604175d9b3cbe` (captures pre-existing workspace edits cleanly without touching `main`)
-- **Runtime & Stack:** Next.js `15.5.0` (App Router), React `19.0.0`, TypeScript `5.7.3`, Tailwind CSS `3.4.17`, SQLite (`node:sqlite` on Node `v26.12.1`, npm `11.20.0`), `lucide-react` `0.475.0`, Docker `29.10.2` available locally (no Dockerfile yet).
+- **Branch:** `overhaul/finishing-nusaraya` (bercabang dari `main` @ `4bfabcc8845cb87b5904da332bd42dc985c5ed68`)
+- **Runtime & Stack:** Next.js `15.5.0` (App Router), React `19.0.0`, TypeScript `5.7.3`, Tailwind CSS `3.4.17`, SQLite (`node:sqlite` pada Node `26.12.1`, npm `11.20.0`), `lucide-react` `0.475.0`, Docker `29.10.2`.
 - **Roles:** `buyer`, `seller`, `mitra`, `admin`.
-- **Environment Variables Discovered:** `NUSARAYA_DEMO`, `NUSARAYA_AUTH_SECRET`, `NUSARAYA_DATA_DIR`, `WHATSAPP_API_URL`, `WHATSAPP_API_TOKEN`, `NODE_ENV`.
-- **Baseline Checks (all exit code `0`):**
-  - `npm run typecheck`: PASS (`0`)
-  - `npm run lint`: PASS (`0`)
-  - `npm run build`: PASS (`0`, 28/28 routes)
-  - `npm test` (`scripts/smoke-test.mjs`): PASS (`0`, 10/10 demo checks + non-demo session/auth/COD checks)
+- **Environment Variables:** `NUSARAYA_DEMO`, `NUSARAYA_AUTH_SECRET`, `NUSARAYA_DATA_DIR`, `WHATSAPP_API_URL`, `WHATSAPP_API_TOKEN`, `NODE_ENV`.
+- **Verifikasi Terakhir:**
+  - `npm run typecheck`: PASS (`exit 0`)
+  - `npm run lint`: PASS (`exit 0`)
+  - `npm run build`: PASS (`exit 0`, 29/29 routes)
+  - `npm test` (`scripts/smoke-test.mjs`, mode demo dan non-demo): PASS (`exit 0`)
+  - `npm run test:e2e` (`scripts/e2e-browser.mjs`, Chrome headless nyata di 360/768/1440px): PASS (`exit 0`, 0 console error, 0 page error, 0 5xx, 0 horizontal overflow)
+  - `docker build` + container runtime `/api/health` (`200 OK`) & `/` (`200 OK`): PASS (`exit 0`)
 
-Status Legend:
-- `WORKS`: Functions end-to-end as expected in baseline.
-- `BROKEN`: Has confirmed P0/P1 functional, security, crash, or accessibility defect.
-- `MISSING`: Expected production feature or state is absent.
-- `UNVERIFIED`: Not yet exercised in a live browser (verified in Phase 4).
+Legenda Status:
+- `WORKS`: Terbukti berjalan end-to-end dengan pengujian otomatis dan/atau verifikasi browser nyata.
+- `BROKEN`: Memiliki cacat fungsional, keamanan, crash, atau aksesibilitas terbuka.
+- `MISSING`: Fitur atau infrastruktur belum tersedia.
+- `UNVERIFIED`: Belum diuji di runtime nyata.
 
 ---
 
-## 1. Pages & Interactive Flows
+## 1. Halaman & Alur Interaktif (8 Halaman)
 
-| Route | Key Forms, Modals & Controls | Status | Baseline Evidence & Notes |
+| Route | Form, Modal & Kontrol Utama | Status | Bukti Verifikasi |
 |---|---|---|---|
-| `/` ([page.tsx](../src/app/page.tsx)) | Hero carousel, 8 shortcuts, Flash Sale countdown row, Catalog filters (`Kategori`, `Filter produk`, `Urutkan`, `Reset`), PPOB quick widget, Voucher claim, Region explorer (islands/provinces/kabupaten/cultural tags), Store directory + chat | `BROKEN` | Contrast failures (`bg-emerald-600`, `text-slate-500` in dark mode), hero `object-fit: fill` distortion, bare unstyled empty states, em dashes & decorative emoji spam, sub-44px mobile controls, unsourced "38 Provinsi" copy. |
-| `/product/[id]` ([page.tsx](../src/app/product/[id]/page.tsx)) | Wholesale tier buttons, Variant selector, Qty stepper, Add to Cart, Buy Now, Chat UMKM, Wishlist button, 3 Tabs (`story`, `reviews`, `qna`), Q&A form, Shipping preview | `BROKEN` | Zero-stock UI keeps qty at `1` with active-looking disabled buttons; Q&A submit fails silently on 401/network error with no busy guard; Buy Now/Add-to-Cart lack double-submit guard; missing `aria-label` on icon/stepper buttons; missing ARIA tabs; 360px tab overflow; `related` items omit `productPhoto()`. |
-| `/checkout` ([page.tsx](../src/app/checkout/page.tsx)) | Address input, Cart item select/qty/delete, Per-store courier selector, 5 Payment methods (`NusaPay`, `TUNAI_AGEN`, `QRIS`, `VA_BANK`, `COD`), Voucher code + chips, Koin Nusa toggle, Pay CTA, Success receipt | `BROKEN` | `QRIS`/`VA_BANK` auto-marked `PAID` without payment verification (P0); crash if `shippingAnalysis.options` empty; stale `COD` disables CTA silently; fake static-div QRIS block + fabricated NMID; dev `/mitra` hint leaks in non-demo mode; raw unstyled error state; sub-44px controls. |
-| `/orders` ([page.tsx](../src/app/orders/page.tsx)) | Refresh, Shipping timeline `<details>`, Confirm receipt, Review modal `<dialog>` (1-5 stars + comment), Cursor pagination (`Lebih baru` / `Lebih lama`) | `WORKS` | Cleanest baseline page; minor dark-mode badge contrast (`bg-amber-50`) and backend COD payout/ledger bug (P0-3). |
-| `/seller` ([page.tsx](../src/app/seller/page.tsx)) | 4 Tabs: Studio Produk (upload/enhancer/AI copy/publish), POS & Buku Kas, Pesanan & WhatsApp, NusaModal Loan | `BROKEN` | Financial double-submit on `handleApplyLoan` (no `disabled`/lock); `handleGenerateAiCopy` stuck forever on error; `<input type="file" className="hidden">` unreachable via keyboard; unlabeled inputs; missing empty states; Tab 4 blank if `finData` null; missing double-submit guards on publish/cashflow/WA test. |
-| `/mitra` ([page.tsx](../src/app/mitra/page.tsx)) | Cash-In code lookup & settlement, Agent PPOB form, Wholesale B2B quick cart, Warung Kasbon add & mark paid | `BROKEN` | Zero loading/error/empty states on load; ALL financial mutations (`handleConfirmCashIn`, `handleAgentPpob`, `handleAddKasbon`, `markKasbonPaid`) lack double-submit guards & `try/catch`; kasbon errors fail silently; unlabeled inputs; backend exposes all buyers' secret 8-digit codes. |
-| `/jastip` ([page.tsx](../src/app/jastip/page.tsx)) | Origin filter + city chips, Book Jastip modal (NusaPay escrow), Create Traveler Route modal | `BROKEN` | Escrow funds trapped forever (no release/cancel/refund route); zero loading/empty/error states; `handleBookJastip` & `handleCreateTrip` lack double-submit guards & `try/catch`; modals lack `role="dialog"` / Escape; hardcoded "KTP & Tiket Terverifikasi" on all trips. |
-| `/admin` ([page.tsx](../src/app/admin/page.tsx)) | Demo shipment simulator, Certify Store form, Create National Voucher form, Island GMV & Store table | `BROKEN` | Zero loading/error/empty states; `handleCertifyStore` & `handleCreateVoucher` lack double-submit guards & `try/catch`; repeated certify clicks inflate `credit_score + 25` infinitely; unlabeled inputs; `Asli_Daerah` raw enum displayed. |
+| `/` ([page.tsx](../src/app/page.tsx)) | Hero carousel, 8 pintasan ekosistem, baris Flash Sale, filter katalog (`Kategori`, `Filter produk`, `Urutkan`, `Reset`), widget PPOB cepat, klaim voucher, eksplorasi wilayah (6 gugus pulau, provinsi, kabupaten, kategori budaya), direktori toko & chat | `WORKS` | Teruji di 360/768/1440px terang & gelap (`e2e-browser.mjs`), kontras WCAG AA, `object-fit: cover`, 0 overflow horizontal, empty/error state lengkap. |
+| `/product/[id]` ([page.tsx](../src/app/product/[id]/page.tsx)) | Tier grosir, pemilih varian, pengatur jumlah (`+/-`), Tambah Keranjang, Beli Sekarang, Chat UMKM, Wishlist, 3 tab ARIA (`story`, `reviews`, `qna`), form tanya-jawab, simulasi ongkir | `WORKS` | Teruji E2E tambah keranjang + penguncian tombol ganda (`busy`), guard stok `0`, `productPhoto()` pada produk terkait, label aksesibel pada semua kontrol. |
+| `/checkout` ([page.tsx](../src/app/checkout/page.tsx)) | Alamat kirim, pilih/ubah jumlah/hapus item keranjang, kurir per toko, 5 metode bayar (`NusaPay`, `TUNAI_AGEN`, `QRIS`, `VA_BANK`, `COD`), kode voucher + chip, toggle Koin Nusa, tombol bayar, struk kode setor 8 digit | `WORKS` | Teruji E2E pembuatan kode setor 8 digit (`TUNAI_AGEN`) + smoke test non-demo `QRIS`/`VA_BANK` status `WAITING_PAYMENT`, tanpa QRIS palsu/NMID rekaan. |
+| `/orders` ([page.tsx](../src/app/orders/page.tsx)) | Refresh, linimasa pengiriman `<details>`, konfirmasi terima paket, modal ulasan `<dialog>` (1-5 bintang + komentar), paginasi kursor (`Lebih baru` / `Lebih lama`) | `WORKS` | Teruji E2E & smoke test (konfirmasi terima, pencairan escrow satu kali dengan entri `wallet_transactions`, COD tidak mencetak saldo ganda, ulasan). |
+| `/seller` ([page.tsx](../src/app/seller/page.tsx)) | 4 tab ARIA: Studio Produk (unggah/enhancer WebP/copywriter/terbit), POS & Buku Kas sinkron stok, Pesanan & outbox WhatsApp, NusaModal (katalog skema server-authoritative) | `WORKS` | Teruji E2E seluruh 4 tab + RBAC gate untuk non-seller + penguncian double-submit di publish, POS, cashflow, WA test, dan pengajuan pembiayaan. |
+| `/mitra` ([page.tsx](../src/app/mitra/page.tsx)) | Pencarian & pelunasan kode setor tunai 8 digit, loket PPOB agen, kulakan grosir B2B, buku kasbon warung (tambah & tandai lunas) | `WORKS` | Teruji E2E pelunasan kode setor 8 digit dari checkout pembeli + RBAC gate + loading/empty/error state + masking kode setor di luar mode demo. |
+| `/jastip` ([page.tsx](../src/app/jastip/page.tsx)) | Filter kota asal + chip kota, modal titip jastip (escrow NusaPay), tombol selesaikan/batalkan escrow, modal buat rute pelancong | `WORKS` | Teruji E2E & smoke test (booking, anti-self-booking, pelepasan dana ke pelancong & pembatalan refund penuh), tanpa klaim verifikasi KTP palsu. |
+| `/admin` ([page.tsx](../src/app/admin/page.tsx)) | Simulator pengiriman demo, form sertifikasi toko (idempoten + allowlist lencana), form voucher nasional, tabel GMV kepulauan & toko | `WORKS` | Teruji E2E & smoke test (RBAC gate, sertifikasi idempoten tidak menggelembungkan `credit_score`, validasi kupon). |
 
 ---
 
-## 2. Shared UI Components
+## 2. Komponen Antarmuka Bersama (8 Komponen)
 
-| Component | Key Elements | Status | Baseline Evidence & Notes |
+| Komponen | Elemen Utama | Status | Bukti Verifikasi |
 |---|---|---|---|
-| `NavbarSuperApp` ([NavbarSuperApp.tsx](../src/components/NavbarSuperApp.tsx)) | Location select, Demo mode trigger, Links, Lite Mode, Dark Mode, Search form, NusaPay top-up `<dialog>`, Auth `<dialog>` | `BROKEN` | Offline banner button is a no-op when genuinely offline; `handleRoleSwitch` lacks `try/catch` & busy guard; Auth form has 5 unlabeled inputs; sub-44px icon links; `/mitra` and `/admin` missing from nav outside demo; dark mode FOUC. |
-| `AccountGate` ([AccountGate.tsx](../src/components/AccountGate.tsx)) | Role access guard & demo role switch CTA | `BROKEN` | Switch button lacks `try/catch` and busy lock. |
-| `FloatingWidgets` ([FloatingWidgets.tsx](../src/components/FloatingWidgets.tsx)) | Compare pill, Chat FAB, Live Store Chat drawer, Product Compare modal | `BROKEN` | Overlaps page bottom-right CTAs; modals lack `role="dialog"` / Escape close / `aria-label` on close & send buttons; no chat loading state; unlabeled chat input. |
-| `PpobQuickWidget` ([PpobQuickWidget.tsx](../src/components/PpobQuickWidget.tsx)) | 5 PPOB tabs, Customer number, Nominal cards, Pay submit, Receipt modal | `BROKEN` | Backend trusts client `amount` (P0); Receipt modal lacks `role="dialog"`, Escape close, `aria-label` on close/copy; tabs lack ARIA roles; copy contradiction ("Struk Resmi" vs simulation notice). |
-| `ProductCardNusa` ([ProductCardNusa.tsx](../src/components/ProductCardNusa.tsx)) | Product links, Discount badge, Wishlist, Compare, Add to Cart | `BROKEN` | Discount badge `bg-[#e64627]` fails 4.5:1 contrast; Wishlist & Compare buttons below 44px tap target; hardcoded light-only surfaces in dark mode. |
-| `MarketHighlights` ([MarketHighlights.tsx](../src/components/MarketHighlights.tsx)) | Hero carousel + controls, 8 shortcuts, Flash sale countdown | `BROKEN` | Hero image `object-fit: fill`; countdown `bg-[#dc4026]` fails 4.5:1 contrast; slide dots & arrows below 44px tap target. |
-| `FooterNusantara` ([FooterNusantara.tsx](../src/components/FooterNusantara.tsx)) | Ecosystem links, Logistics summary, Legal/copyright | `BROKEN` | Skipped heading level (`<h4>` without `<h2>`/`<h3>`); duplicate `/seller` links; em dash in copyright; unsourced "-40%" claim & internal "5 Pilar" jargon. |
+| `NavbarSuperApp` ([NavbarSuperApp.tsx](../src/components/NavbarSuperApp.tsx)) | Pemilih lokasi, switch peran demo, navigasi penuh termasuk `/mitra` & `/admin`, Lite Mode, Dark Mode (bebas FOUC), pencarian, modal Top-Up NusaPay, modal Auth, laci navigasi mobile | `WORKS` | Teruji E2E di 360px & 1440px (single-row mobile bar tanpa wrap, persistensi dark mode setelah reload, label eksplisit pada semua input). |
+| `ModalDialog` ([ModalDialog.tsx](../src/components/ModalDialog.tsx)) | Wrapper `<dialog>` native aksesibel, penutupan `Escape` (terkunci saat `busy`), klik backdrop, pemulihan fokus, tombol tutup 44x44px | `WORKS` | Dipakai konsisten di modal Auth, Top-Up, Review, Jastip, PPOB, Compare, dan Chat. |
+| `AccountGate` ([AccountGate.tsx](../src/components/AccountGate.tsx)) | Gerbang akses berbasis peran + tombol pindah akun demo dengan guard `busy` dan `try/catch` | `WORKS` | Teruji E2E memblokir `buyer` pada `/seller`, `/mitra`, dan `/admin` dengan UI pemulihan yang jelas. |
+| `FloatingWidgets` ([FloatingWidgets.tsx](../src/components/FloatingWidgets.tsx)) | Pil pembanding produk, tombol chat toko, laci chat langsung, modal perbandingan produk | `WORKS` | Ruang aman bawah (`pb-24`) di layout mencegah tumpang tindih CTA, input berlabel, dan dukungan `Escape`. |
+| `PpobQuickWidget` ([PpobQuickWidget.tsx](../src/components/PpobQuickWidget.tsx)) | 5 tab ARIA PPOB, nomor pelanggan, nominal sesuai katalog server, pembayaran terkunci double-submit, modal struk simulasi | `WORKS` | Teruji smoke test katalog server-authoritative (menolak nominal manipulatif dari klien) dan E2E render. |
+| `ProductCardNusa` ([ProductCardNusa.tsx](../src/components/ProductCardNusa.tsx)) | Tautan produk, lencana diskon AA (`#C2410C`), Wishlist, Bandingkan, Tambah Keranjang | `WORKS` | Target sentuh >= 44px, kontras AA mode terang/gelap, tanpa emoji dekoratif. |
+| `MarketHighlights` ([MarketHighlights.tsx](../src/components/MarketHighlights.tsx)) | Hero carousel (`object-cover`), 8 pintasan, hitung mundur Flash Sale | `WORKS` | Rasio foto proporsional, kontrol slide >= 44px, kontras lencana AA. |
+| `FooterNusantara` ([FooterNusantara.tsx](../src/components/FooterNusantara.tsx)) | Tautan ekosistem, ringkasan logistik, hak cipta & status prototipe | `WORKS` | Hierarki heading berurutan (`<h2>`/`<h3>`), tanpa duplikasi tautan, tanpa klaim persentase tak berdasar, tanpa em dash. |
 
 ---
 
-## 3. API Endpoints (20 Route Files, 33 Handlers)
+## 3. Endpoint API (21 File Route, 34 Handler)
 
-| Method & Endpoint | Role / Auth | Status | Key Issues |
+| Method & Endpoint | Otorisasi | Status | Catatan & Pengamanan |
 |---|---|---|---|
-| `GET /api/health` | Public | `MISSING` | No healthcheck endpoint for container/runtime readiness. |
-| `GET /api/auth` | Session (optional) | `BROKEN` | Missing `Cache-Control: private, no-store`; exposes full store financial row. |
-| `POST /api/auth` | Public / Session | `BROKEN` | P0-4: grants Rp 1.000.000 + 5.000 coins on non-demo register; `scryptSync` blocking + email timing oracle; `address: true` boolean 500 crash. |
-| `GET /api/products` | Public | `BROKEN` | Unbounded query; returns full 4 MB `image_url` per row; leaks `store_phone_wa`. |
-| `POST /api/products` | `seller` | `BROKEN` | P0-8 boolean/NaN 500 crashes; P0-9 unvalidated 4 MB `image_url` (XSS/DoS); `slug` UNIQUE collision 500. |
-| `GET /api/products/[id]` | Public | `BROKEN` | `related` omits `productPhoto()`; unbounded reviews/discussions; unguarded `JSON.parse`. |
-| `PATCH /api/products/[id]` | `seller` (owner) | `BROKEN` | Enabling `is_preorder` leaves `preorder_quota=0` (unbuyable); P0-8 boolean crash; P0-9 unvalidated `image_url`. |
-| `POST /api/products/[id]` | Authenticated | `WORKS` | Auto-reply clearly marked as simulation in Phase 3. |
-| `GET /api/cart` | Authenticated | `WORKS` | Missing `Cache-Control: private, no-store`. |
-| `POST /api/cart` | Authenticated | `BROKEN` | P0-8 `cart_id: true` boolean confusion/crash; unguarded `JSON.parse`. |
-| `POST /api/shipping` | Public | `BROKEN` | Non-numeric weight/dimensions produce `NaN` -> `null` shipping costs. |
-| `GET /api/orders` | Authenticated + scope | `WORKS` | Seller scope unbounded; add limit cap + `no-store`. |
-| `POST /api/orders` | Authenticated | `BROKEN` | P0-2: `QRIS`/`VA_BANK` auto-marked `PAID` without payment verification (free goods + seller payout minting). |
-| `PATCH /api/orders/[id]` | Buyer / Seller / Demo-Admin | `BROKEN` | P0-3: COD credits seller wallet unconditionally without courier settlement & skips `wallet_transactions` row; returns 400 instead of 403/404. |
-| `GET /api/wallet` | Authenticated | `WORKS` | Missing `Cache-Control: private, no-store`. |
-| `POST /api/wallet` | Authenticated | `BROKEN` | P0-1: `topup` mints up to Rp 10M/request in non-demo mode with zero verification. |
-| `POST /api/wishlist` | Authenticated | `BROKEN` | Non-transactional toggle race causes 500 `UNIQUE` crash. |
-| `GET /api/vouchers` | Public / Session | `WORKS` | Missing `Cache-Control: private, no-store`; unbounded. |
-| `POST /api/vouchers` | `admin` (create) / Auth (claim) | `BROKEN` | `PERCENT` allows `> 100`; P0-8 boolean crash on `badge_text`. |
-| `GET /api/ppob` | Authenticated | `WORKS` | Missing `Cache-Control: private, no-store`. |
-| `POST /api/ppob` | Authenticated | `BROKEN` | P0-6: client controls `amount` & `product_label` with no server catalog; mitra 50% discount & coin farming; leaks `err.message`. |
-| `GET /api/cash-in` | `mitra` | `BROKEN` | Exposes all buyers' secret 8-digit codes & PII globally without limit; `upper()` defeats `cash_reference` index. |
-| `POST /api/cash-in` | `mitra` | `BROKEN` | Leaks raw `err.message`; `grand_total < 2500` edge case. |
-| `GET /api/mitra/kasbon` | `mitra` | `WORKS` | Unbounded; missing `no-store`. |
-| `POST /api/mitra/kasbon` | `mitra` | `BROKEN` | `mark_paid` silent success on foreign/missing ID; no amount cap; P0-8 boolean crash. |
-| `GET /api/pos` | `seller` | `WORKS` | Missing `no-store`. |
-| `POST /api/pos` | `seller` | `BROKEN` | `receipt_code` UNIQUE collision; P0-8 boolean crash; raw `err.message` leak; allows self-inflating credit score. |
-| `GET /api/financing` | `seller` | `WORKS` | Unbounded; missing `no-store`. |
-| `POST /api/financing` | `seller` | `BROKEN` | P0-5: client controls 0% interest via `scheme_name.includes('0%')`; instant unverified wallet disbursement in non-demo mode; raw `err.message` leak. |
-| `GET /api/jastip` | Public / Session | `BROKEN` | Unbounded; leaks buyer #1 requests in demo without clear scoping; missing `no-store`. |
-| `POST /api/jastip` | Authenticated | `BROKEN` | P0-7: debits escrow with NO release/cancel/refund action (trapped funds); integer overflow; self-booking; ignores `status !== 'OPEN'`; P0-8 boolean crash. |
-| `GET /api/chat` | Authenticated | `BROKEN` | `SELECT * FROM stores` leaks internal store credit/sales financials; unbounded messages; no store existence check. |
-| `POST /api/chat` | Authenticated | `BROKEN` | Non-numeric `store_id` 500 crash; non-existent store inserts `"undefined"` reply. |
-| `POST /api/ai-umkm` | Public (should be `seller`) | `BROKEN` | Unauthenticated; non-numeric `base_price` returns `NaN`/`null` tiers. |
-| `GET /api/notifications/whatsapp` | `seller` | `WORKS` | Missing `no-store`. |
-| `POST /api/notifications/whatsapp` | `seller` | `BROKEN` | P0-8 boolean crash on `order_code`/`event_type`; no rate limit on outbound webhook. |
-| `GET /api/admin` | `admin` | `WORKS` | Unbounded queries; missing `no-store`. |
-| `POST /api/admin` | `admin` | `BROKEN` | Non-idempotent `credit_score + 25` on repeat clicks; no badge allowlist; returns `ok: true` for missing store; P0-8 boolean crash. |
+| `GET /api/health` | Publik | `WORKS` | Memeriksa konektivitas SQLite (`SELECT 1`), mengembalikan `status`, `database`, `demoMode`, `timestamp` (`200` / `503`). |
+| `GET /api/auth` | Sesi (opsional) | `WORKS` | Header `Cache-Control: private, no-store`; proyeksi kolom toko aman tanpa data finansial sensitif berlebih. |
+| `POST /api/auth` | Publik / Sesi | `WORKS` | Async `scrypt` + dummy hash constant-time; registrasi non-demo mulai dari saldo `0` & koin `0`; validasi tipe ketat; rate limit. |
+| `GET /api/products` | Publik | `WORKS` | Query berbatas (`LIMIT`), proyeksi kolom terukur, tidak membocorkan `store_phone_wa` publik. |
+| `POST /api/products` | `seller` | `WORKS` | Validasi tipe ketat, allowlist `image_url` (`/catalog/*` atau raster `data:image/(webp|png|jpeg)` <= 512 KB), slug unik aman. |
+| `GET /api/products/[id]` | Publik | `WORKS` | `related` menggunakan `productPhoto()`, ulasan/diskusi berbatas, parsing JSON aman (`safeParseVariants`). |
+| `PATCH /api/products/[id]` | `seller` (pemilik) | `WORKS` | Menjaga `preorder_quota >= 1` saat `is_preorder` aktif, validasi tipe & `image_url` ketat. |
+| `POST /api/products/[id]` | Terautentikasi | `WORKS` | Tanya-jawab produk tervalidasi + balasan otomatis ditandai jelas sebagai simulasi. |
+| `GET /api/cart` | Terautentikasi | `WORKS` | `Cache-Control: private, no-store`. |
+| `POST /api/cart` | Terautentikasi | `WORKS` | Validasi ketat `cart_id`/`product_id`/`qty`, parsing varian aman. |
+| `POST /api/shipping` | Publik | `WORKS` | Validasi numerik ketat untuk berat/dimensi, mencegah `NaN`/`null`. |
+| `GET /api/orders` | Terautentikasi + cakupan | `WORKS` | Paginasi kursor pembeli + batas aman cakupan penjual + `no-store`. |
+| `POST /api/orders` | Terautentikasi | `WORKS` | Non-demo `QRIS`/`VA_BANK` mulai dari `WAITING_PAYMENT`/`MENUNGGU_BAYAR`; transaksi atomik & kuota stok/voucher tervalidasi. |
+| `PATCH /api/orders/[id]` | Buyer / Seller / Demo-Admin | `WORKS` | COD mencatat `cashflow_ledger` tanpa mencetak saldo `nusapay_balance` ganda; escrow mencatat `wallet_transactions`; status error HTTP akurat (`403`/`404`). |
+| `GET /api/wallet` | Terautentikasi | `WORKS` | `Cache-Control: private, no-store`. |
+| `POST /api/wallet` | Terautentikasi | `WORKS` | `topup` dibatasi khusus `demoMode=true` (`403` di luar mode demo); transaksi atomik. |
+| `POST /api/wishlist` | Terautentikasi | `WORKS` | Toggle transaksional atomik mencegah race condition `UNIQUE` 500. |
+| `GET /api/vouchers` | Publik / Sesi | `WORKS` | Berbatas + `no-store`. |
+| `POST /api/vouchers` | `admin` / Terautentikasi | `WORKS` | Validasi ketat (`PERCENT` maksimal `100`, batas nominal & tipe string). |
+| `GET /api/ppob` | Terautentikasi | `WORKS` | `Cache-Control: private, no-store`, riwayat berbatas. |
+| `POST /api/ppob` | Terautentikasi | `WORKS` | Harga & produk sepenuhnya server-authoritative (`PPOB_CATALOG`); mencegah manipulasi nominal & coin farming. |
+| `GET /api/cash-in` | `mitra` | `WORKS` | Di luar mode demo kode setor 8 digit disamarkan (`maskCashCode`); pencarian langsung memakai indeks `cash_reference`. |
+| `POST /api/cash-in` | `mitra` | `WORKS` | Transaksi atomik pelunasan kode setor, menangani tepi nominal kecil, pesan error tersanitasi. |
+| `GET /api/mitra/kasbon` | `mitra` | `WORKS` | Berbatas + `no-store`. |
+| `POST /api/mitra/kasbon` | `mitra` | `WORKS` | Cek kepemilikan & keberadaan ID pada `mark_paid` (`404` jika bukan milik mitra), batas nominal & validasi ketat. |
+| `GET /api/pos` | `seller` | `WORKS` | `Cache-Control: private, no-store`. |
+| `POST /api/pos` | `seller` | `WORKS` | Potong stok sinkron atomik, kode struk anti-tabrakan, pesan error tersanitasi. |
+| `GET /api/financing` | `seller` | `WORKS` | Berbatas + `no-store`. |
+| `POST /api/financing` | `seller` | `WORKS` | Skema bunga/tenor sepenuhnya server-authoritative (`FINANCING_SCHEMES`); non-demo berstatus `MENUNGGU_VERIFIKASI` tanpa pencairan instan. |
+| `GET /api/jastip` | Publik / Sesi | `WORKS` | Berbatas + cakupan permintaan pengguna terautentikasi + `no-store`. |
+| `POST /api/jastip` | Terautentikasi | `WORKS` | Mendukung `create_trip`, `book_request`, `complete_request` (cairkan escrow), `cancel_request` (refund penuh); anti-self-booking & cek status `OPEN`. |
+| `GET /api/chat` | Terautentikasi | `WORKS` | Proyeksi kolom toko aman, pesan berbatas, validasi keberadaan toko (`404`). |
+| `POST /api/chat` | Terautentikasi | `WORKS` | Validasi `store_id` integer & cek keberadaan toko sebelum menyisipkan pesan. |
+| `POST /api/ai-umkm` | `seller` | `WORKS` | Terproteksi role `seller`, validasi numerik `base_price` mencegah `NaN`/`null`. |
+| `GET /api/notifications/whatsapp` | `seller` | `WORKS` | `Cache-Control: private, no-store`, outbox berbatas. |
+| `POST /api/notifications/whatsapp` | `seller` | `WORKS` | Validasi ketat `order_code`/`event_type` + rate limit webhook keluar. |
+| `GET /api/admin` | `admin` | `WORKS` | Query berbatas + `no-store`. |
+| `POST /api/admin` | `admin` | `WORKS` | Sertifikasi idempoten (tidak menambah `credit_score` berulang), allowlist lencana, cek keberadaan toko (`404`). |
 
 ---
 
-## 4. DevOps & Infrastructure Baseline
+## 4. DevOps, PWA & Dokumentasi
 
-| Area | Status | Notes |
+| Area | Status | Bukti |
 |---|---|---|
-| `.env.example` | `MISSING` | No env template documenting all 5 runtime variables. |
-| `Dockerfile` & `docker-compose.yml` | `MISSING` | No container build or local compose setup yet. |
-| `.github/workflows/verify.yml` | `WORKS` | Runs `npm ci`, `typecheck`, `lint`, `build`, `test` on Node 26.12.1. Needs security audit + secret hygiene checks. |
-| `public/sw.js` & `public/manifest.json` | `BROKEN` | `sw.js` only prunes hardcoded `v1` cache & `cache.addAll` aborts on single failure; `manifest.json` missing 192/512 PNG icons. |
-| `docs/screenshots/` | `MISSING` | No live desktop/mobile screenshots captured yet. |
+| `.env.example` | `WORKS` | Memuat 5 variabel runtime lengkap tanpa secret. |
+| `Dockerfile` & `.dockerignore` | `WORKS` | Multi-stage `node:26-bookworm-slim`, non-root user `node`, `HEALTHCHECK` ke `/api/health`; `docker build` & runtime probe `200 OK` lulus. |
+| `docker-compose.yml` | `WORKS` | Volume persisten `nusaraya_data:/app/data`, healthcheck, validasi `docker compose config -q` lulus. |
+| `.github/workflows/verify.yml` | `WORKS` | Menjalankan `npm ci`, `typecheck`, `lint`, `build`, `test`, dan `npm audit --audit-level=critical`. |
+| `public/sw.js` & `public/manifest.json` | `WORKS` | Cache `nusaraya-offline-v3` dengan pruning dinamis & `Promise.allSettled`; ikon PWA `icon-192.png` dan `icon-512.png` tersedia. |
+| `docs/screenshots/` & `README.md` | `WORKS` | 8 tangkapan layar aplikasi hidup (desktop terang/gelap & mobile 360px) terpasang di `README.md`, terverifikasi lewat fresh clone. |
