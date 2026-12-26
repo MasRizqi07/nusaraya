@@ -144,9 +144,9 @@ export function ProductCardNusa({ product: p }: { product: Product }) {
                 setAdding(false);
               }
             }}
-            className="flex flex-1 min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-[var(--brand-soft)] text-[var(--brand-strong)] border border-emerald-700/20 px-2.5 text-xs font-bold hover:bg-emerald-700 hover:text-white disabled:opacity-50 transition-colors"
+            className="flex flex-1 min-w-0 min-h-[44px] items-center justify-center gap-1 sm:gap-1.5 rounded-xl bg-[var(--brand-soft)] text-[var(--brand-strong)] border border-emerald-700/20 px-2 sm:px-2.5 text-xs font-bold whitespace-nowrap break-normal hover:bg-emerald-700 hover:text-white disabled:opacity-50 transition-colors"
           >
-            <ShoppingCart size={15} aria-hidden="true" />
+            <ShoppingCart size={15} aria-hidden="true" className="hidden sm:inline-block shrink-0" />
             <span>
               {adding ? 'Proses...' : stock < 1 ? 'Habis' : p.is_preorder ? 'Ikut PO' : 'Keranjang'}
             </span>

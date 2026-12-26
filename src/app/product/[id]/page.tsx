@@ -204,7 +204,13 @@ export default function ProductDetailPage() {
       }
       setQuestionInput('');
       showToast('Pertanyaan terkirim. Balasan simulasi telah ditambahkan.');
-      retry((n) => n + 1);
+      const refreshed = await fetch(`/api/products/${p.id}`);
+      if (refreshed.ok) {
+        const refreshedJson = await refreshed.json().catch(() => null);
+        if (refreshedJson?.product) {
+          setData(refreshedJson);
+        }
+      }
     } catch {
       showToast('Gagal mengirim pertanyaan. Periksa koneksi Anda.', 'error');
     } finally {

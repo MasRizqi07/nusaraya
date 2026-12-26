@@ -412,6 +412,8 @@ export default function CheckoutPage() {
                         <div className="flex items-center gap-3 min-w-0">
                           <label className="grid h-11 w-8 shrink-0 place-items-center">
                             <input
+                              id={`checkout-item-${item.cart_id}`}
+                              name={`checkout-item-${item.cart_id}`}
                               type="checkbox"
                               aria-label={`Pilih ${item.title}`}
                               checked={item.selected}
@@ -706,6 +708,8 @@ export default function CheckoutPage() {
                     </span>
                   </span>
                   <input
+                    id="checkout-use-coins"
+                    name="useCoins"
                     type="checkbox"
                     checked={useCoins}
                     onChange={(e) => setUseCoins(e.target.checked)}

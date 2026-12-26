@@ -571,6 +571,8 @@ export default function SellerCenterPage() {
                 <Upload size={15} aria-hidden="true" />
                 <span>Pilih Foto dari Perangkat</span>
                 <input
+                  id="seller-photo-upload"
+                  name="photo"
                   type="file"
                   accept="image/*"
                   onChange={handleFileUpload}
@@ -742,6 +744,8 @@ export default function SellerCenterPage() {
               <div className="p-3.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] space-y-2.5">
                 <label className="flex min-h-[36px] items-center gap-2.5 font-bold">
                   <input
+                    id="seller-is-preorder"
+                    name="isPreorder"
                     type="checkbox"
                     checked={newProd.is_preorder}
                     onChange={(e) => setNewProd({ ...newProd, is_preorder: e.target.checked })}

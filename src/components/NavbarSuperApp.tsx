@@ -161,6 +161,8 @@ export function NavbarSuperApp() {
             <MapPin size={15} aria-hidden="true" className="text-[var(--brand-strong)] shrink-0" />
             <span className="hidden sm:inline">Kirim ke</span>
             <select
+              id="nav-location-select"
+              name="location"
               aria-label="Lokasi pengiriman"
               className="min-w-0 min-h-[36px] appearance-none bg-transparent font-semibold text-[var(--text-primary)] pr-1"
               value={user?.kabupaten || ''}
@@ -277,6 +279,8 @@ export function NavbarSuperApp() {
           className="order-last md:order-none relative flex w-full md:w-auto md:flex-1 items-center"
         >
           <input
+            id="nav-search-input"
+            name="q"
             type="search"
             aria-label="Cari produk, toko, atau daerah"
             value={searchQuery}

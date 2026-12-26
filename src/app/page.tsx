@@ -340,6 +340,8 @@ export default function HomePage() {
 
           <div className="flex flex-wrap items-center gap-2">
             <select
+              id="catalog-culture-filter"
+              name="culture"
               aria-label="Filter kategori budaya"
               value={selectedCulture}
               onChange={(e) => setSelectedCulture(e.target.value)}
@@ -352,6 +354,8 @@ export default function HomePage() {
               ))}
             </select>
             <select
+              id="catalog-mode-filter"
+              name="mode"
               aria-label="Filter jenis layanan produk"
               value={quickMode}
               onChange={(e) => setQuickMode(e.target.value)}
@@ -363,6 +367,8 @@ export default function HomePage() {
               ))}
             </select>
             <select
+              id="catalog-sort-select"
+              name="sort"
               aria-label="Urutkan produk"
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value)}
