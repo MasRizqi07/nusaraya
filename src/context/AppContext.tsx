@@ -28,7 +28,7 @@ interface AppContextValue {
   demoMode: boolean;
   authReady: boolean;
   user: UserProfile | null;
-  store: any | null;
+  store: Record<string, unknown> | null;
   cartCount: number;
   wishlistIds: number[];
   claimedVouchers: any[];
@@ -39,6 +39,7 @@ interface AppContextValue {
   isOfflineSimulated: boolean;
   setIsOfflineSimulated: (v: boolean) => void;
   isNetworkOffline: boolean;
+  isBrowserOffline: boolean;
   searchQuery: string;
   setSearchQuery: (q: string) => void;
   compareList: Product[];
@@ -50,8 +51,8 @@ interface AppContextValue {
   refreshAuth: () => Promise<void>;
   addToCart: (productId: number, qty?: number, variant?: string) => Promise<boolean>;
   toggleWishlist: (productId: number) => Promise<void>;
-  switchDemoRole: (role: 'buyer' | 'seller' | 'mitra' | 'admin') => Promise<void>;
-  updateLocation: (loc: { kabupaten: string; province: string; island: string }) => Promise<void>;
+  switchDemoRole: (role: 'buyer' | 'seller' | 'mitra' | 'admin') => Promise<boolean>;
+  updateLocation: (loc: { kabupaten: string; province: string; island: string }) => Promise<boolean>;
   showToast: (message: string, type?: 'success' | 'info' | 'error') => void;
 }
 
@@ -61,7 +62,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [demoMode, setDemoMode] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<UserProfile | null>(null);
-  const [store, setStore] = useState<any | null>(null);
+  const [store, setStore] = useState<Record<string, unknown> | null>(null);
   const [cartCount, setCartCount] = useState(0);
   const [wishlistIds, setWishlistIds] = useState<number[]>([]);
   const [claimedVouchers, setClaimedVouchers] = useState<any[]>([]);
@@ -80,7 +81,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setToasts((prev) => [...prev.slice(-3), { id, message, type }]);
       setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 3600);
+      }, 3800);
     },
     []
   );
@@ -111,23 +112,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setLiteModeState(savedLite);
       const savedDark = localStorage.getItem('nusaraya_dark_mode') === '1';
       setDarkModeState(savedDark);
-      if (savedDark) document.documentElement.classList.add('dark');
-    } catch { showToast('Pengaturan perangkat tidak dapat disimpan.', 'info'); }
+      document.documentElement.classList.toggle('dark', savedDark);
+    } catch {
+      showToast('Pengaturan perangkat tidak dapat disimpan.', 'info');
+    }
 
     if (typeof window !== 'undefined') {
       setBrowserOffline(!navigator.onLine);
-      const onOnline = () => { setBrowserOffline(false); void refreshAuth(); };
+      const onOnline = () => {
+        setBrowserOffline(false);
+        void refreshAuth();
+      };
       const onOffline = () => setBrowserOffline(true);
       window.addEventListener('online', onOnline);
       window.addEventListener('offline', onOffline);
 
       if (process.env.NODE_ENV === 'production' && 'serviceWorker' in navigator) {
-        navigator.serviceWorker.register('/sw.js')
+        navigator.serviceWorker
+          .register('/sw.js')
           .then(() => navigator.serviceWorker.ready)
-          .then(registration => {
+          .then((registration) => {
             if (!navigator.onLine || location.pathname !== '/') return;
-            const assets = Array.from(document.querySelectorAll('script[src],link[rel="stylesheet"]'))
-              .map(el => el.getAttribute('src') || el.getAttribute('href'));
+            const assets = Array.from(
+              document.querySelectorAll('script[src],link[rel="stylesheet"]')
+            ).map((el) => el.getAttribute('src') || el.getAttribute('href'));
             if (localStorage.getItem('nusaraya_lite_mode') !== '1') assets.push('/terraces.webp');
             registration.active?.postMessage({ type: 'CACHE_SHELL', assets });
           })
@@ -145,11 +153,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setLiteModeState(v);
     try {
       localStorage.setItem('nusaraya_lite_mode', v ? '1' : '0');
-    } catch { showToast('Pengaturan perangkat tidak dapat disimpan.', 'info'); }
+    } catch {
+      showToast('Pengaturan perangkat tidak dapat disimpan.', 'info');
+    }
     showToast(
       v
         ? 'Mode hemat data aktif. Foto katalog disembunyikan.'
-        : 'Mode Visual Penuh Super-App aktif kembali.',
+        : 'Mode tampilan penuh aktif kembali.',
       'info'
     );
   };
@@ -158,9 +168,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setDarkModeState(v);
     try {
       localStorage.setItem('nusaraya_dark_mode', v ? '1' : '0');
-    } catch { showToast('Pengaturan perangkat tidak dapat disimpan.', 'info'); }
-    if (v) document.documentElement.classList.add('dark');
-    else document.documentElement.classList.remove('dark');
+    } catch {
+      showToast('Pengaturan perangkat tidak dapat disimpan.', 'info');
+    }
+    document.documentElement.classList.toggle('dark', v);
   };
 
   const addToCart = async (productId: number, qty = 1, variant = 'Standar') => {
@@ -170,15 +181,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'add', product_id: productId, qty, variant }),
       });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        showToast((await res.json()).error || 'Gagal menambah barang.', 'error');
+        showToast(data.error || 'Gagal menambah barang ke keranjang.', 'error');
         return false;
       }
       await refreshAuth();
-      showToast('Produk masuk keranjang.');
+      showToast('Produk dimasukkan ke keranjang.');
       return true;
     } catch {
-      showToast('Periksa koneksi dan isi keranjang.', 'error');
+      showToast('Periksa koneksi internet dan coba lagi.', 'error');
       return false;
     }
   };
@@ -190,25 +202,36 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ product_id: productId }),
       });
-      const data = await res.json();
-      if (!res.ok) return showToast(data.error, 'error');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || 'Gagal memperbarui favorit.', 'error');
+        return;
+      }
       await refreshAuth();
-      showToast(data.wished ? 'Disimpan ke favorit.' : 'Dihapus dari favorit.', 'info');
+      showToast(data.wished ? 'Disimpan ke daftar favorit.' : 'Dihapus dari daftar favorit.', 'info');
     } catch {
       showToast('Gagal mengubah favorit. Periksa koneksi.', 'error');
     }
   };
 
   const switchDemoRole = async (role: 'buyer' | 'seller' | 'mitra' | 'admin') => {
-    const res = await fetch('/api/auth', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'switch_demo', role }),
-    });
-    if (res.ok) {
-      const data = await res.json();
+    try {
+      const res = await fetch('/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'switch_demo', role }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || 'Gagal mengganti akun demo.', 'error');
+        return false;
+      }
       await refreshAuth();
       showToast(`Beralih ke akun: ${data.user?.name}`);
+      return true;
+    } catch {
+      showToast('Koneksi terputus saat mengganti akun.', 'error');
+      return false;
     }
   };
 
@@ -217,25 +240,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     province: string;
     island: string;
   }) => {
-    const res = await fetch('/api/auth', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'update_location', ...loc }),
-    });
-    if (res.ok) {
+    try {
+      const res = await fetch('/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'update_location', ...loc }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || 'Gagal memperbarui lokasi pengiriman.', 'error');
+        return false;
+      }
       await refreshAuth();
-      showToast(`Lokasi pengiriman diubah ke ${loc.kabupaten}, ${loc.province}`);
+      showToast(`Lokasi pengiriman diubah ke ${loc.kabupaten}, ${loc.province}.`);
+      return true;
+    } catch {
+      showToast('Koneksi terputus saat mengubah lokasi.', 'error');
+      return false;
     }
   };
 
   const toggleCompare = (product: Product) => {
-    if (compareList.some(item => item.id === product.id)) {
-      setCompareList(list => list.filter(item => item.id !== product.id));
+    if (compareList.some((item) => item.id === product.id)) {
+      setCompareList((list) => list.filter((item) => item.id !== product.id));
     } else if (compareList.length >= 3) {
       showToast('Maksimal tiga produk untuk dibandingkan.', 'info');
     } else {
-      setCompareList(list => [...list, product]);
-      showToast('Produk ditambahkan ke perbandingan.');
+      setCompareList((list) => [...list, product]);
+      showToast('Produk ditambahkan ke daftar perbandingan.');
     }
   };
 
@@ -256,6 +288,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         isOfflineSimulated,
         setIsOfflineSimulated,
         isNetworkOffline: browserOffline || isOfflineSimulated,
+        isBrowserOffline: browserOffline,
         searchQuery,
         setSearchQuery,
         compareList,
@@ -274,17 +307,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     >
       {children}
 
-      {/* Global Toast Notifications */}
-      <div role="status" className="fixed top-20 left-4 ml-auto right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
+      {/* Global Toast Notifications with WCAG AA contrast */}
+      <div className="fixed top-20 left-4 right-4 ml-auto z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
         {toasts.map((t) => (
           <div
             key={t.id}
-            className={`pointer-events-auto px-4 py-3 rounded-xl shadow-xl border text-sm font-medium transition-all ${
+            role={t.type === 'error' ? 'alert' : 'status'}
+            aria-live={t.type === 'error' ? 'assertive' : 'polite'}
+            className={`pointer-events-auto px-4 py-3 rounded-xl shadow-lg border text-sm font-semibold ${
               t.type === 'error'
-                ? 'bg-red-600 text-white border-red-500'
+                ? 'bg-red-700 text-white border-red-800'
                 : t.type === 'info'
-                ? 'bg-slate-900 text-white border-slate-700 dark:bg-slate-800'
-                : 'bg-emerald-600 text-white border-emerald-500'
+                ? 'bg-slate-900 text-white border-slate-700'
+                : 'bg-emerald-700 text-white border-emerald-800'
             }`}
           >
             {t.message}

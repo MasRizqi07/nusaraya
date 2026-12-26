@@ -1,0 +1,32 @@
+services:
+  nusaraya:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      NUSARAYA_DEMO: "${NUSARAYA_DEMO:-1}"
+      NUSARAYA_DATA_DIR: /app/data
+      NUSARAYA_AUTH_SECRET: "${NUSARAYA_AUTH_SECRET:-nusaraya-local-docker-preview-secret-min-32-chars}"
+      WHATSAPP_API_URL: "${WHATSAPP_API_URL:-}"
+      WHATSAPP_API_TOKEN: "${WHATSAPP_API_TOKEN:-}"
+    volumes:
+      - nusaraya_data:/app/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+        ]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+
+volumes:
+  nusaraya_data:

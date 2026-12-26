@@ -2,7 +2,6 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Sparkles,
   Camera,
   Calculator,
   Package,
@@ -12,11 +11,22 @@ import {
   CheckCircle2,
   Plus,
   Send,
+  Wand2,
+  Store,
+  X,
+  Upload,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { nextOrderStep, stepLabels, type OrderStep } from '@/lib/order-flow';
 import { resolveUnitPrice } from '@/lib/pricing';
+import { FINANCING_SCHEMES } from '@/lib/commerce-catalog';
 import { useApp } from '@/context/AppContext';
-import { CULTURAL_CATEGORIES, formatRupiah } from '@/lib/format';
+import {
+  CULTURAL_CATEGORIES,
+  formatPaymentStatus,
+  formatRupiah,
+  formatWaEvent,
+} from '@/lib/format';
 
 interface SellerOrder {
   id: number;
@@ -29,7 +39,7 @@ interface SellerOrder {
 }
 
 export default function SellerCenterPage() {
-  const { refreshAuth, showToast } = useApp();
+  const { demoMode, refreshAuth, showToast } = useApp();
   const [activeTab, setActiveTab] = useState<'ai_product' | 'pos' | 'orders_wa' | 'financing'>(
     'ai_product'
   );
@@ -37,9 +47,12 @@ export default function SellerCenterPage() {
   // POS & Store Data
   const [posData, setPosData] = useState<any | null>(null);
   const [processing, setProcessing] = useState(false);
-  const [posCart, setPosCart] = useState<{ product_id: number; title: string; price: number; tiers: string; qty: number }[]>([]);
-  const [posCustomer, setPosCustomer] = useState('Pelanggan Toko Fisik (Walk-in)');
-  const [posPayment, setPosPayment] = useState('TUNAI');
+  const [recordingCashflow, setRecordingCashflow] = useState(false);
+  const [posCart, setPosCart] = useState<
+    { product_id: number; title: string; price: number; tiers: string; qty: number }[]
+  >([]);
+  const [posCustomer, setPosCustomer] = useState('Pelanggan Toko Fisik');
+  const [posPayment, setPosPayment] = useState<'TUNAI' | 'QRIS' | 'TRANSFER'>('TUNAI');
   const [cashReceived, setCashReceived] = useState(200000);
   const [lastPosReceipt, setLastPosReceipt] = useState<any | null>(null);
   const [expenseForm, setExpenseForm] = useState({
@@ -52,6 +65,7 @@ export default function SellerCenterPage() {
   // Seller Orders & WhatsApp Outbox
   const [loadFailed, setLoadFailed] = useState(false);
   const [updatingOrder, setUpdatingOrder] = useState<number | null>(null);
+  const [testingWa, setTestingWa] = useState(false);
   const [sellerOrders, setSellerOrders] = useState<SellerOrder[]>([]);
   const [waLogs, setWaLogs] = useState<any[]>([]);
 
@@ -59,16 +73,18 @@ export default function SellerCenterPage() {
   const [finData, setFinData] = useState<any | null>(null);
   const [loanAmount, setLoanAmount] = useState(5000000);
   const [loanTenor, setLoanTenor] = useState(3);
-  const [loanScheme, setLoanScheme] = useState(
-    'Talangan Panen & Produksi 0% (Subsidi BUMDes 30 Hari)'
+  const [loanSchemeId, setLoanSchemeId] = useState<'talangan_0' | 'kur_daerah' | 'modal_panen'>(
+    'talangan_0'
   );
+  const [applyingLoan, setApplyingLoan] = useState(false);
 
-  // AI Copywriting & Photo Enhancer Studio State
+  // Studio Produk State
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [rawImagePreview, setRawImagePreview] = useState<string | null>(null);
   const [enhancedImageWebp, setEnhancedImageWebp] = useState<string | null>(null);
   const [aiKeywords, setAiKeywords] = useState('kopi arabika sangrai kayu bakar madu hutan');
   const [aiLoading, setAiLoading] = useState(false);
+  const [publishing, setPublishing] = useState(false);
 
   const [newProd, setNewProd] = useState({
     title: '',
@@ -97,55 +113,60 @@ export default function SellerCenterPage() {
     setLoadFailed(false);
     try {
       const [pos, orders, wa, financing] = await Promise.all(
-        ['/api/pos', '/api/orders?scope=seller', '/api/notifications/whatsapp', '/api/financing']
-          .map(async path => {
-            const res = await fetch(path, { cache: 'no-store', signal: AbortSignal.timeout(15000) });
-            if (!res.ok) throw new Error();
+        ['/api/pos', '/api/orders?scope=seller', '/api/notifications/whatsapp', '/api/financing'].map(
+          async (path) => {
+            const res = await fetch(path, {
+              cache: 'no-store',
+              signal: AbortSignal.timeout(15000),
+            });
+            if (!res.ok) throw new Error(path);
             return res.json();
-          })
+          }
+        )
       );
       setPosData(pos);
-      setSellerOrders(orders.orders);
-      setWaLogs(wa.logs);
+      setSellerOrders(orders.orders || []);
+      setWaLogs(wa.logs || []);
       setFinData(financing);
+      if (financing?.scoring?.score < 780) {
+        setLoanSchemeId(financing.scoring.score >= 700 ? 'kur_daerah' : 'modal_panen');
+      }
     } catch {
       setLoadFailed(true);
     }
   };
 
   useEffect(() => {
-    loadAllSellerData();
+    void loadAllSellerData();
   }, []);
 
-  // Generate sample cluttered UMKM raw photo on Canvas so user can test Photo Enhancer in 1 click!
   const generateSampleRawPhoto = () => {
     const canvas = document.createElement('canvas');
     canvas.width = 480;
     canvas.height = 360;
-    const ctx = canvas.getContext('2d')!;
-    // Messy dull brownish/grayish table background
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
     ctx.fillStyle = '#8b7e74';
     ctx.fillRect(0, 0, 480, 360);
     for (let i = 0; i < 35; i++) {
       ctx.fillStyle = i % 2 === 0 ? '#7b6f66' : '#96887d';
       ctx.fillRect((i * 47) % 460, (i * 31) % 340, 36, 22);
     }
-    // Draw product package in the center
     ctx.fillStyle = '#065f46';
     ctx.beginPath();
     ctx.roundRect(150, 65, 180, 230, 22);
     ctx.fill();
-    ctx.fillStyle = '#fbbf24';
+    ctx.fillStyle = '#f59e0b';
     ctx.fillRect(170, 120, 140, 75);
     ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 18px sans-serif';
+    ctx.font = 'bold 17px sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText('PRODUK UMKM', 240, 152);
     ctx.font = 'bold 13px sans-serif';
     ctx.fillText('ASLI DAERAH', 240, 175);
     setRawImagePreview(canvas.toDataURL('image/png'));
     setEnhancedImageWebp(null);
-    showToast('Foto mentah UMKM (background berantakan) siap dijernihkan!', 'info');
+    showToast('Foto contoh siap dibersihkan latarnya.', 'info');
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -159,7 +180,6 @@ export default function SellerCenterPage() {
     reader.readAsDataURL(file);
   };
 
-  // Real HTML5 Canvas Pixel Background Remover & Studio Contrast Enhancer -> Compressed WebP!
   const runPhotoStudioEnhancer = () => {
     if (!rawImagePreview) {
       generateSampleRawPhoto();
@@ -170,70 +190,61 @@ export default function SellerCenterPage() {
       const canvas = canvasRef.current || document.createElement('canvas');
       canvas.width = 480;
       canvas.height = 360;
-      const ctx = canvas.getContext('2d')!;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
       ctx.drawImage(img, 0, 0, 480, 360);
 
       const imgData = ctx.getImageData(0, 0, 480, 360);
       const d = imgData.data;
-      // Sample corner pixel as background reference
       const bgR = d[0];
       const bgG = d[1];
       const bgB = d[2];
 
-      // Clean warm studio backdrop gradient + contrast boost on foreground product
       for (let i = 0; i < d.length; i += 4) {
         const dist =
           Math.abs(d[i] - bgR) + Math.abs(d[i + 1] - bgG) + Math.abs(d[i + 2] - bgB);
         if (dist < 85) {
-          // Replace messy background with clean Studio Cream-White
-          d[i] = 248;
-          d[i + 1] = 250;
-          d[i + 2] = 246;
+          d[i] = 250;
+          d[i + 1] = 248;
+          d[i + 2] = 244;
         } else {
-          // Enhance clarity & brightness of product pixels (+12% contrast boost)
-          d[i] = Math.min(255, Math.round((d[i] - 128) * 1.15 + 136));
-          d[i + 1] = Math.min(255, Math.round((d[i + 1] - 128) * 1.15 + 136));
-          d[i + 2] = Math.min(255, Math.round((d[i + 2] - 128) * 1.15 + 136));
+          d[i] = Math.min(255, Math.round((d[i] - 128) * 1.12 + 134));
+          d[i + 1] = Math.min(255, Math.round((d[i + 1] - 128) * 1.12 + 134));
+          d[i + 2] = Math.min(255, Math.round((d[i + 2] - 128) * 1.12 + 134));
         }
       }
       ctx.putImageData(imgData, 0, 0);
 
-      // Stamp clean Nusantara Authenticity Studio Seal
-      ctx.fillStyle = '#059669';
-      ctx.beginPath();
-      ctx.roundRect(14, 14, 175, 30, 8);
-      ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 12px sans-serif';
-      ctx.textAlign = 'left';
-      ctx.fillText('✓ STUDIO ASLI UMKM WEBP', 24, 33);
-
       const webpDataUrl = canvas.toDataURL('image/webp', 0.82);
       setEnhancedImageWebp(webpDataUrl);
-      showToast('Background berantakan dihapus & foto dikompresi ke WebP Studio!');
+      showToast('Latar belakang dibersihkan dan foto dikonversi ke format WebP.');
     };
     img.src = rawImagePreview;
   };
 
   const handleGenerateAiCopy = async () => {
+    if (aiLoading) return;
     setAiLoading(true);
-    const origin = posData?.store
-      ? `${posData.store.kabupaten}, ${posData.store.province}`
-      : 'Kab. Aceh Tengah, Aceh';
-    const res = await fetch('/api/ai-umkm', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        keywords: aiKeywords,
-        origin,
-        cultural_tag: newProd.cultural_tag,
-        base_price: newProd.price,
-        is_preorder: newProd.is_preorder,
-      }),
-    });
-    const data = await res.json();
-    setAiLoading(false);
-    if (res.ok && data.generated) {
+    try {
+      const origin = posData?.store
+        ? `${posData.store.kabupaten}, ${posData.store.province}`
+        : 'Kab. Aceh Tengah, Aceh';
+      const res = await fetch('/api/ai-umkm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          keywords: aiKeywords,
+          origin,
+          cultural_tag: newProd.cultural_tag,
+          base_price: Math.max(1000, Math.round(Number(newProd.price) || 65000)),
+          is_preorder: newProd.is_preorder,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.generated) {
+        showToast(data.error || 'Gagal menyusun draf teks produk.', 'error');
+        return;
+      }
       setNewProd((prev) => ({
         ...prev,
         title: data.generated.title,
@@ -243,30 +254,42 @@ export default function SellerCenterPage() {
         original_price: data.generated.recommended_original_price,
         wholesale_tiers: data.generated.wholesale_tiers,
       }));
-      showToast('AI Copywriting & 3-Tier Harga Grosir otomatis terisi!');
+      showToast('Draf judul, deskripsi, dan 3 tingkat harga grosir berhasil diisi.');
+    } catch {
+      showToast('Koneksi terputus saat menyusun draf produk.', 'error');
+    } finally {
+      setAiLoading(false);
     }
   };
 
   const handlePublishProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch('/api/products', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...newProd,
-        image_url: enhancedImageWebp || rawImagePreview || null,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast(data.error || 'Gagal menyimpan produk', 'error');
-      return;
+    if (publishing) return;
+    setPublishing(true);
+    try {
+      const res = await fetch('/api/products', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...newProd,
+          image_url: enhancedImageWebp || null,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || 'Gagal menyimpan produk baru.', 'error');
+        return;
+      }
+      setNewProd((prev) => ({ ...prev, title: '', description: '' }));
+      showToast('Produk baru berhasil tayang di katalog dan kasir POS.');
+      await loadAllSellerData();
+    } catch {
+      showToast('Koneksi terputus saat menerbitkan produk.', 'error');
+    } finally {
+      setPublishing(false);
     }
-    showToast('Produk UMKM baru berhasil tayang di Marketplace & Kasir POS!');
-    loadAllSellerData();
   };
 
-  // POS Helpers
   const addToPosCart = (prod: any) => {
     setPosCart((prev) => {
       const existing = prev.find((i) => i.product_id === prod.id);
@@ -275,11 +298,20 @@ export default function SellerCenterPage() {
           i.product_id === prod.id ? { ...i, qty: Math.min(prod.stock, i.qty + 1) } : i
         );
       }
-      return [...prev, { product_id: prod.id, title: prod.title, price: prod.price, tiers: prod.wholesale_tiers_json, qty: 1 }];
+      return [
+        ...prev,
+        {
+          product_id: prod.id,
+          title: prod.title,
+          price: prod.price,
+          tiers: prod.wholesale_tiers_json,
+          qty: 1,
+        },
+      ];
     });
   };
 
-  const pricedItems = posCart.map(item => ({
+  const pricedItems = posCart.map((item) => ({
     ...item,
     price: resolveUnitPrice(item.price, item.tiers, item.qty).unitPrice,
   }));
@@ -301,30 +333,44 @@ export default function SellerCenterPage() {
           cash_received: posPayment === 'TUNAI' ? cashReceived : posTotal,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        showToast(data.error || 'Transaksi POS gagal', 'error');
+        showToast(data.error || 'Transaksi POS gagal diproses.', 'error');
         return;
       }
       setLastPosReceipt(data.receipt);
       setPosCart([]);
-      loadAllSellerData();
-      showToast('Transaksi POS sukses! Stok Marketplace otomatis tersinkronisasi.');
-    } catch { showToast('Periksa riwayat kasir sebelum mencoba lagi.', 'error'); }
-    finally { setProcessing(false); }
+      await loadAllSellerData();
+      showToast('Transaksi POS selesai. Stok marketplace otomatis tersinkron.');
+    } catch {
+      showToast('Periksa riwayat kasir sebelum mencoba lagi.', 'error');
+    } finally {
+      setProcessing(false);
+    }
   };
 
   const handleRecordCashflow = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch('/api/pos', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'record_cashflow', ...expenseForm }),
-    });
-    if (res.ok) {
+    if (recordingCashflow) return;
+    setRecordingCashflow(true);
+    try {
+      const res = await fetch('/api/pos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'record_cashflow', ...expenseForm }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || 'Catatan buku kas gagal disimpan.', 'error');
+        return;
+      }
       setExpenseForm({ ...expenseForm, note: '' });
-      loadAllSellerData();
-      showToast('Catatan Buku Kas UMKM tersimpan!');
+      await loadAllSellerData();
+      showToast('Catatan buku kas UMKM tersimpan.');
+    } catch {
+      showToast('Koneksi terputus saat menyimpan catatan kas.', 'error');
+    } finally {
+      setRecordingCashflow(false);
     }
   };
 
@@ -337,117 +383,170 @@ export default function SellerCenterPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'advance_status', target_status: target }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) showToast(`Status pesanan kini ${stepLabels[target].toLowerCase()}.`);
       else showToast(data.error || 'Pesanan gagal diperbarui.', 'error');
       await loadAllSellerData();
     } catch {
-      showToast('Periksa koneksi dan muat ulang untuk melihat status terbaru.', 'error');
+      showToast('Periksa koneksi lalu muat ulang daftar pesanan.', 'error');
     } finally {
       setUpdatingOrder(null);
     }
   };
 
   const handleTestWaGateway = async () => {
-    const res = await fetch('/api/notifications/whatsapp', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        store_id: posData?.store?.id || 1,
-        recipient_phone: posData?.store?.phone_wa || '081360004512',
-        recipient_name: posData?.store?.name || 'UMKM Daerah',
-      }),
-    });
-    if (res.ok) {
-      loadAllSellerData();
-      showToast('Notifikasi Uji WhatsApp Business berhasil dikirim ke Outbox!');
+    if (testingWa) return;
+    setTestingWa(true);
+    try {
+      const res = await fetch('/api/notifications/whatsapp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          order_code: 'TEST-WA-UMKM',
+          event_type: 'MANUAL_WA_ALERT',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || 'Gagal mengirim uji notifikasi WhatsApp.', 'error');
+        return;
+      }
+      await loadAllSellerData();
+      showToast('Notifikasi uji WhatsApp tercatat pada outbox toko.');
+    } catch {
+      showToast('Koneksi terputus saat menguji WhatsApp.', 'error');
+    } finally {
+      setTestingWa(false);
     }
   };
 
   const handleApplyLoan = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch('/api/financing', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        amount: loanAmount,
-        tenor_months: loanTenor,
-        scheme_name: loanScheme,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast(data.error || 'Gagal mencairkan modal', 'error');
-      return;
+    if (applyingLoan) return;
+    setApplyingLoan(true);
+    try {
+      const res = await fetch('/api/financing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          amount: loanAmount,
+          tenor_months: loanTenor,
+          scheme_id: loanSchemeId,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || 'Pengajuan pembiayaan gagal diproses.', 'error');
+        return;
+      }
+      await refreshAuth();
+      await loadAllSellerData();
+      showToast(
+        data.loan?.status === 'CAIR_AKTIF'
+          ? `Simulasi pencairan ${formatRupiah(loanAmount)} masuk ke saldo NusaPay.`
+          : `Pengajuan ${formatRupiah(loanAmount)} tercatat dengan status menunggu verifikasi.`
+      );
+    } catch {
+      showToast('Koneksi terputus saat mengirim pengajuan modal.', 'error');
+    } finally {
+      setApplyingLoan(false);
     }
-    await refreshAuth();
-    loadAllSellerData();
-    showToast(`Dana Modal ${formatRupiah(loanAmount)} langsung cair ke Saldo NusaPay!`);
   };
 
   if (loadFailed) {
     return (
-      <div className="text-center py-12 space-y-4">
-        <p role="alert">Data toko gagal dimuat. Periksa koneksi dan coba lagi.</p>
-        <button onClick={loadAllSellerData} className="rounded-xl px-4 py-3 bg-emerald-800 text-white">Coba lagi</button>
+      <div className="market-width py-12">
+        <div className="surface-card max-w-md mx-auto rounded-2xl p-8 text-center space-y-4">
+          <p role="alert" className="text-sm font-semibold text-red-700 dark:text-red-300">
+            Data toko gagal dimuat. Periksa koneksi internet Anda lalu coba lagi.
+          </p>
+          <button
+            type="button"
+            onClick={() => void loadAllSellerData()}
+            className="min-h-[44px] px-5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold"
+          >
+            Muat ulang toko
+          </button>
+        </div>
       </div>
     );
   }
-  if (!posData) return <p role="status" className="text-center py-12">Memuat toko…</p>;
+
+  if (!posData) {
+    return (
+      <div className="market-width py-12 text-center" role="status">
+        <p className="text-sm font-semibold text-[var(--text-secondary)]">
+          Memuat ruang penjual UMKM...
+        </p>
+      </div>
+    );
+  }
+
   const storeInfo = posData.store;
+  const activeScore = finData?.scoring?.score ?? 0;
 
   return (
-    <div className="max-w-7xl mx-auto px-3 sm:px-6 py-6 space-y-6">
-      {/* Seller Header Banner */}
-      <div className="rounded-3xl bg-gradient-to-r from-emerald-900 via-teal-800 to-slate-900 text-white p-6 flex flex-wrap items-center justify-between gap-4 shadow-md">
-        <div>
-          <span className="px-2.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black uppercase">
-            SELLER CENTER & PEMBERDAYAAN UMKM DAERAH
-          </span>
-          <h1 className="text-xl sm:text-2xl font-black mt-1">
-            {storeInfo?.avatar_emoji || '🏪'} {storeInfo?.name || 'Koperasi UMKM Daerah'}
-          </h1>
-          <p className="text-xs text-emerald-200">
-            📍 {storeInfo?.kabupaten}, {storeInfo?.province} • Hub Konsolidasi: {storeInfo?.hub_name} • WA Aktif:{' '}
-            {storeInfo?.phone_wa}
+    <div className="market-width py-6 space-y-6">
+      {/* Editorial Workspace Header */}
+      <section className="surface-card rounded-2xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+        <div className="space-y-1.5">
+          <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--brand-strong)]">
+            <Store size={15} aria-hidden="true" />
+            <span>Portal Penjual UMKM</span>
+          </div>
+          <h1 className="text-2xl sm:text-3xl font-bold">{storeInfo?.name || 'Toko UMKM Daerah'}</h1>
+          <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+            {storeInfo?.kabupaten}, {storeInfo?.province} · Hub: {storeInfo?.hub_name} · WhatsApp:{' '}
+            <span className="font-mono">{storeInfo?.phone_wa}</span>
           </p>
         </div>
 
-        <div className="grid grid-cols-3 gap-3 text-center bg-white/10 p-3 rounded-2xl backdrop-blur text-xs">
-          <div>
-            <div className="text-emerald-200 text-[10px]">Laba Bersih Kas</div>
-            <div className="font-black text-sm">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-left sm:text-right">
+          <div className="p-3.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)]">
+            <div className="text-xs text-[var(--text-secondary)]">Laba Bersih Kas</div>
+            <div className="font-extrabold text-base text-[var(--brand-strong)] num-tabular mt-0.5">
               {formatRupiah(posData?.summary?.netProfit || 0)}
             </div>
           </div>
-          <div className="border-x border-white/15 px-3">
-            <div className="text-emerald-200 text-[10px]">Transaksi POS</div>
-            <div className="font-black text-sm">{storeInfo?.pos_sales_count || 0} Struk</div>
+          <div className="p-3.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)]">
+            <div className="text-xs text-[var(--text-secondary)]">Transaksi POS</div>
+            <div className="font-extrabold text-base num-tabular mt-0.5">
+              {storeInfo?.pos_sales_count || 0} struk
+            </div>
           </div>
-          <div>
-            <div className="text-emerald-200 text-[10px]">Skor Kredit UMKM</div>
-            <div className="font-black text-sm text-amber-300">
-              {finData?.scoring?.score ?? '—'} / 850
+          <div className="p-3.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)]">
+            <div className="text-xs text-[var(--text-secondary)]">Skor Kredit UMKM</div>
+            <div className="font-extrabold text-base text-[#b45309] dark:text-amber-300 num-tabular mt-0.5">
+              {finData?.scoring?.score ?? 0} / 850
             </div>
           </div>
         </div>
-      </div>
+      </section>
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2" role="group" aria-label="Menu penjual">
-        {([
-          { id: 'ai_product', label: 'Studio produk' },
-          { id: 'pos', label: 'Kasir dan buku kas' },
-          { id: 'orders_wa', label: `Pesanan dan WhatsApp (${sellerOrders.length})` },
-          { id: 'financing', label: 'NusaModal' },
-        ] as const).map((t) => (
+      {/* Workspace Tabs */}
+      <div
+        role="tablist"
+        aria-label="Menu operasional penjual"
+        className="grid grid-cols-2 lg:grid-cols-4 gap-2.5"
+      >
+        {(
+          [
+            { id: 'ai_product', label: 'Studio Produk' },
+            { id: 'pos', label: 'Kasir POS & Buku Kas' },
+            { id: 'orders_wa', label: `Pesanan & WA (${sellerOrders.length})` },
+            { id: 'financing', label: 'NusaModal UMKM' },
+          ] as const
+        ).map((t) => (
           <button
             key={t.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === t.id}
             onClick={() => setActiveTab(t.id)}
-            aria-pressed={activeTab === t.id}
-            className={`px-2 py-3 min-h-12 rounded-xl text-sm font-bold border ${
+            className={`min-h-[48px] px-3 py-2.5 rounded-xl text-xs sm:text-sm font-bold border transition-colors ${
               activeTab === t.id
-                ? 'bg-emerald-800 border-emerald-800 text-white'
-                : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600 hover:border-emerald-600'
+                ? 'bg-emerald-700 border-emerald-700 text-white'
+                : 'surface-card hover:border-emerald-700'
             }`}
           >
             {t.label}
@@ -455,60 +554,73 @@ export default function SellerCenterPage() {
         ))}
       </div>
 
-      {/* TAB 1: AI COPYWRITING & PHOTO ENHANCER STUDIO */}
+      {/* TAB 1: STUDIO PRODUK */}
       {activeTab === 'ai_product' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Left: AI Photo Studio */}
-          <div className="lg:col-span-5 bg-white dark:bg-slate-900 rounded-3xl border p-5 space-y-4">
-            <div className="flex items-center gap-2 font-black text-base">
-              <Camera className="w-5 h-5 text-emerald-600" />
-              <span>AI Photo Enhancer & Hapus Background</span>
-            </div>
-            <p className="text-xs text-slate-500">
-              Jernihkan foto produk HP yang gelap/berantakan menjadi foto studio bersih berformat{' '}
-              <strong>WebP hemat kuota</strong> hanya dengan 1 klik!
+        <div role="tabpanel" className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-5 surface-card rounded-2xl p-5 space-y-4">
+            <h2 className="font-display font-bold text-lg flex items-center gap-2">
+              <Camera size={19} aria-hidden="true" className="text-[var(--brand-strong)]" />
+              <span>Penjernih Foto & Kompresi WebP</span>
+            </h2>
+            <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+              Bersihkan latar belakang sederhana dan konversi foto produk ke format WebP hemat data langsung di browser.
             </p>
 
             <div className="flex flex-wrap gap-2">
-              <label className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-xs font-bold cursor-pointer">
-                📷 Pilih Foto dari HP/PC
-                <input type="file" accept="image/*" onChange={handleFileUpload} className="hidden" />
+              <label className="inline-flex min-h-[44px] items-center gap-2 px-3.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-strong)] hover:border-emerald-700 text-xs font-bold focus-within:outline focus-within:outline-2 focus-within:outline-[var(--focus-ring)]">
+                <Upload size={15} aria-hidden="true" />
+                <span>Pilih Foto dari Perangkat</span>
+                <input
+                  id="seller-photo-upload"
+                  name="photo"
+                  type="file"
+                  accept="image/*"
+                  onChange={handleFileUpload}
+                  className="sr-only"
+                />
               </label>
               <button
                 type="button"
                 onClick={generateSampleRawPhoto}
-                className="px-3.5 py-2 rounded-xl border border-amber-400 bg-amber-50 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200 text-xs font-bold"
+                className="inline-flex min-h-[44px] items-center gap-2 px-3.5 rounded-xl border border-[#b45309]/50 bg-amber-100/70 dark:bg-amber-950/50 text-amber-950 dark:text-amber-100 text-xs font-bold"
               >
-                🖼️ Muat Sampel Foto Mentah UMKM
+                <ImageIcon size={15} aria-hidden="true" />
+                <span>Muat Foto Contoh</span>
               </button>
             </div>
 
             <canvas ref={canvasRef} className="hidden" />
 
-            <div className="grid grid-cols-2 gap-3 text-center text-[11px]">
-              <div className="p-2 rounded-2xl border bg-slate-50 dark:bg-slate-800">
-                <div className="font-bold mb-1 text-slate-500">Sebelum (Foto Mentah)</div>
+            <div className="grid grid-cols-2 gap-3 text-center text-xs">
+              <div className="p-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]">
+                <div className="font-bold mb-1.5 text-[var(--text-secondary)]">Foto Asli</div>
                 {rawImagePreview ? (
-                  <img src={rawImagePreview} alt="Raw" className="w-full h-36 object-cover rounded-xl" />
+                  <img
+                    src={rawImagePreview}
+                    width={480}
+                    height={360}
+                    alt="Pratinjau foto asli sebelum dibersihkan"
+                    className="w-full h-36 object-cover rounded-lg"
+                  />
                 ) : (
-                  <div className="h-36 flex items-center justify-center text-slate-400">
+                  <div className="h-36 flex items-center justify-center text-[var(--text-muted)]">
                     Belum ada foto
                   </div>
                 )}
               </div>
-              <div className="p-2 rounded-2xl border border-emerald-300 bg-emerald-50/40 dark:bg-emerald-950/30">
-                <div className="font-bold mb-1 text-emerald-700 dark:text-emerald-300">
-                  Sesudah (Studio WebP)
-                </div>
+              <div className="p-2.5 rounded-xl border border-emerald-700/35 bg-[var(--brand-soft)]">
+                <div className="font-bold mb-1.5 text-[var(--brand-strong)]">Hasil WebP</div>
                 {enhancedImageWebp ? (
                   <img
                     src={enhancedImageWebp}
-                    alt="Enhanced"
-                    className="w-full h-36 object-cover rounded-xl"
+                    width={480}
+                    height={360}
+                    alt="Pratinjau foto hasil pembersihan latar WebP"
+                    className="w-full h-36 object-cover rounded-lg"
                   />
                 ) : (
-                  <div className="h-36 flex items-center justify-center text-slate-400">
-                    Klik tombol jernihkan
+                  <div className="h-36 flex items-center justify-center text-[var(--text-secondary)]">
+                    Klik tombol proses
                   </div>
                 )}
               </div>
@@ -517,59 +629,64 @@ export default function SellerCenterPage() {
             <button
               type="button"
               onClick={runPhotoStudioEnhancer}
-              className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs shadow flex items-center justify-center gap-2"
+              className="w-full min-h-[44px] py-3 rounded-xl bg-[#b45309] hover:bg-[#92400e] text-white font-bold text-xs flex items-center justify-center gap-2"
             >
-              <Sparkles className="w-4 h-4" />
-              <span>Hapus Background Berantakan & Jernihkan Foto</span>
+              <Wand2 size={16} aria-hidden="true" />
+              <span>Proses Latar & Konversi ke WebP</span>
             </button>
           </div>
 
-          {/* Right: AI Copywriting + Multi-Tier Wholesale & PO Panen Form */}
-          <div className="lg:col-span-7 bg-white dark:bg-slate-900 rounded-3xl border p-5 space-y-4">
-            <div className="p-4 rounded-2xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 space-y-2.5">
-              <div className="font-black text-sm text-purple-900 dark:text-purple-200 flex items-center gap-1.5">
-                <Sparkles className="w-4 h-4 text-purple-600" />
-                <span>AI Copywriting & Penentu Harga Grosir Otomatis</span>
-              </div>
-              <div className="flex flex-wrap gap-2">
+          <div className="lg:col-span-7 surface-card rounded-2xl p-5 space-y-4">
+            <div className="p-4 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] space-y-2.5">
+              <label htmlFor="seller-ai-keywords" className="block font-bold text-sm">
+                Bantu Susun Judul, Deskripsi & Harga Grosir (Template Lokal)
+              </label>
+              <div className="flex flex-col sm:flex-row gap-2">
                 <input
+                  id="seller-ai-keywords"
                   type="text"
                   value={aiKeywords}
                   onChange={(e) => setAiKeywords(e.target.value)}
-                  placeholder="Ketik 2-4 kata kunci sederhana (misal: tenun ikat pewarna akar mengkudu)"
-                  className="flex-1 min-w-[200px] px-3.5 py-2 rounded-xl border text-xs bg-white dark:bg-slate-900 dark:border-slate-700"
+                  placeholder="Contoh: tenun ikat pewarna akar mengkudu"
+                  className="flex-1 min-h-[44px] px-3.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-primary)] text-sm"
                 />
                 <button
                   type="button"
-                  onClick={handleGenerateAiCopy}
+                  onClick={() => void handleGenerateAiCopy()}
                   disabled={aiLoading}
-                  className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-black"
+                  className="min-h-[44px] px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold disabled:opacity-60 shrink-0"
                 >
-                  {aiLoading ? 'Menulis...' : '✨ Buatkan Judul, Cerita & Grosir'}
+                  {aiLoading ? 'Menyusun...' : 'Isi Draf Otomatis'}
                 </button>
               </div>
             </div>
 
-            <form onSubmit={handlePublishProduct} className="space-y-3 text-xs">
+            <form onSubmit={handlePublishProduct} className="space-y-3.5 text-xs">
               <div>
-                <label className="block font-bold mb-1">Judul Produk Marketplace</label>
+                <label htmlFor="prod-title" className="block font-bold mb-1">
+                  Judul produk marketplace
+                </label>
                 <input
+                  id="prod-title"
                   type="text"
                   required
                   value={newProd.title}
                   onChange={(e) => setNewProd({ ...newProd, title: e.target.value })}
-                  placeholder="Klik tombol AI di atas atau ketik judul produk..."
-                  className="w-full p-2.5 rounded-xl border dark:bg-slate-800 dark:border-slate-700 font-bold"
+                  placeholder="Masukkan judul produk atau gunakan tombol isi draf"
+                  className="w-full min-h-[44px] px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-primary)] text-sm font-semibold"
                 />
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div>
-                  <label className="block font-bold mb-1">Kategori Budaya</label>
+                  <label htmlFor="prod-tag" className="block font-bold mb-1">
+                    Kategori budaya
+                  </label>
                   <select
+                    id="prod-tag"
                     value={newProd.cultural_tag}
                     onChange={(e) => setNewProd({ ...newProd, cultural_tag: e.target.value })}
-                    className="w-full p-2.5 rounded-xl border dark:bg-slate-800 dark:border-slate-700"
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-primary)] text-xs"
                   >
                     {CULTURAL_CATEGORIES.map((c) => (
                       <option key={c.id} value={c.id}>
@@ -579,83 +696,109 @@ export default function SellerCenterPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="block font-bold mb-1">Harga Eceran (Rp)</label>
+                  <label htmlFor="prod-price" className="block font-bold mb-1">
+                    Harga eceran (Rp)
+                  </label>
                   <input
+                    id="prod-price"
                     type="number"
+                    min={100}
                     required
                     value={newProd.price}
                     onChange={(e) => setNewProd({ ...newProd, price: Number(e.target.value) })}
-                    className="w-full p-2.5 rounded-xl border dark:bg-slate-800 dark:border-slate-700"
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-primary)] text-sm num-tabular"
                   />
                 </div>
                 <div>
-                  <label className="block font-bold mb-1">Stok Awal (Sinkron POS)</label>
+                  <label htmlFor="prod-stock" className="block font-bold mb-1">
+                    Stok awal (POS)
+                  </label>
                   <input
+                    id="prod-stock"
                     type="number"
+                    min={0}
                     required
                     value={newProd.stock}
                     onChange={(e) => setNewProd({ ...newProd, stock: Number(e.target.value) })}
-                    className="w-full p-2.5 rounded-xl border dark:bg-slate-800 dark:border-slate-700"
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-primary)] text-sm num-tabular"
                   />
                 </div>
                 <div>
-                  <label className="block font-bold mb-1">Berat (Gram)</label>
+                  <label htmlFor="prod-weight" className="block font-bold mb-1">
+                    Berat (gram)
+                  </label>
                   <input
+                    id="prod-weight"
                     type="number"
+                    min={10}
                     required
                     value={newProd.weight_gram}
                     onChange={(e) =>
                       setNewProd({ ...newProd, weight_gram: Number(e.target.value) })
                     }
-                    className="w-full p-2.5 rounded-xl border dark:bg-slate-800 dark:border-slate-700"
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-primary)] text-sm num-tabular"
                   />
                 </div>
               </div>
 
-              {/* Pre-Order Panen / Produksi Toggle */}
-              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border dark:border-slate-700 space-y-2">
-                <label className="flex items-center gap-2 font-extrabold cursor-pointer">
+              <div className="p-3.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] space-y-2.5">
+                <label className="flex min-h-[36px] items-center gap-2.5 font-bold">
                   <input
+                    id="seller-is-preorder"
+                    name="isPreorder"
                     type="checkbox"
                     checked={newProd.is_preorder}
                     onChange={(e) => setNewProd({ ...newProd, is_preorder: e.target.checked })}
-                    className="accent-emerald-600 w-4 h-4"
+                    className="accent-emerald-700 w-5 h-5"
                   />
-                  <span>🌱 Aktifkan Mode &ldquo;Pre-Order (PO) Panen / Produksi Kriya&rdquo;</span>
+                  <span>Aktifkan mode Pre-Order (PO) Panen atau Produksi Kriya</span>
                 </label>
                 {newProd.is_preorder && (
-                  <div className="grid grid-cols-2 gap-2 pt-1">
-                    <input
-                      type="text"
-                      value={newProd.harvest_date}
-                      onChange={(e) => setNewProd({ ...newProd, harvest_date: e.target.value })}
-                      placeholder="Jadwal Panen / Selesai Produksi"
-                      className="p-2 rounded-xl border dark:bg-slate-900"
-                    />
-                    <input
-                      type="number"
-                      value={newProd.preorder_quota}
-                      onChange={(e) =>
-                        setNewProd({ ...newProd, preorder_quota: Number(e.target.value) })
-                      }
-                      placeholder="Kuota Batch PO"
-                      className="p-2 rounded-xl border dark:bg-slate-900"
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                    <div>
+                      <label htmlFor="prod-harvest" className="block font-bold mb-1">
+                        Jadwal panen / selesai produksi
+                      </label>
+                      <input
+                        id="prod-harvest"
+                        type="text"
+                        value={newProd.harvest_date}
+                        onChange={(e) => setNewProd({ ...newProd, harvest_date: e.target.value })}
+                        className="w-full min-h-[44px] px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-primary)]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="prod-po-quota" className="block font-bold mb-1">
+                        Kuota batch PO
+                      </label>
+                      <input
+                        id="prod-po-quota"
+                        type="number"
+                        min={1}
+                        value={newProd.preorder_quota}
+                        onChange={(e) =>
+                          setNewProd({ ...newProd, preorder_quota: Number(e.target.value) })
+                        }
+                        className="w-full min-h-[44px] px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-primary)] num-tabular"
+                      />
+                    </div>
                   </div>
                 )}
               </div>
 
-              {/* Multi-Tier Wholesale Preview */}
-              <div className="p-3 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">
-                <div className="font-extrabold text-amber-900 dark:text-amber-200 mb-1.5">
-                  📦 Harga Grosir Bertingkat (Otomatis untuk Pembeli Partai & Mitra Warung):
-                </div>
+              <div className="p-3.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] space-y-2">
+                <div className="font-bold">Pratinjau harga grosir bertingkat:</div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   {newProd.wholesale_tiers.map((t, i) => (
-                    <div key={i} className="p-2 rounded-xl bg-white dark:bg-slate-900 border">
-                      <div className="text-[10px] font-bold text-slate-500">{t.label}</div>
-                      <div className="font-black text-emerald-700 dark:text-emerald-400">
-                        Min {t.minQty} pcs → {formatRupiah(t.price)}
+                    <div
+                      key={i}
+                      className="p-2.5 rounded-xl bg-[var(--surface-card)] border border-[var(--border-subtle)]"
+                    >
+                      <div className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                        {t.label}
+                      </div>
+                      <div className="font-extrabold text-[var(--brand-strong)] num-tabular">
+                        Min. {t.minQty} pcs: {formatRupiah(t.price)}
                       </div>
                     </div>
                   ))}
@@ -663,153 +806,196 @@ export default function SellerCenterPage() {
               </div>
 
               <div>
-                <label className="block font-bold mb-1">Deskripsi & Narasi Budaya Produk</label>
+                <label htmlFor="prod-desc" className="block font-bold mb-1">
+                  Deskripsi & kisah asal produk
+                </label>
                 <textarea
+                  id="prod-desc"
                   rows={4}
                   required
                   value={newProd.description}
                   onChange={(e) => setNewProd({ ...newProd, description: e.target.value })}
-                  className="w-full p-2.5 rounded-xl border dark:bg-slate-800 dark:border-slate-700"
+                  className="w-full p-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-primary)] text-sm"
                 />
               </div>
 
               <button
                 type="submit"
-                className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm shadow"
+                disabled={publishing}
+                className="w-full min-h-[48px] py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-sm disabled:opacity-60"
               >
-                Tayangkan Produk ke Marketplace & Kasir POS Sekarang
+                {publishing ? 'Menyimpan produk...' : 'Tayangkan Produk ke Katalog & Kasir POS'}
               </button>
             </form>
           </div>
         </div>
       )}
 
-      {/* TAB 2: KASIR POS FISIK & BUKU KAS SINKRON STOK */}
+      {/* TAB 2: KASIR POS FISIK & BUKU KAS */}
       {activeTab === 'pos' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-7 bg-white dark:bg-slate-900 rounded-3xl border p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="font-black text-base flex items-center gap-2">
-                <Calculator className="w-5 h-5 text-emerald-600" />
-                <span>Layar Kasir Toko Fisik (Klik Produk — Stok Sinkron Otomatis)</span>
-              </h2>
-            </div>
+        <div role="tabpanel" className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-7 surface-card rounded-2xl p-5 space-y-5">
+            <h2 className="font-display font-bold text-lg flex items-center gap-2">
+              <Calculator size={19} aria-hidden="true" className="text-[var(--brand-strong)]" />
+              <span>Layar Kasir Toko Fisik (Stok Sinkron Otomatis)</span>
+            </h2>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {posData?.products?.map((prod: any) => (
-                <button
-                  key={prod.id}
-                  type="button"
-                  onClick={() => addToPosCart(prod)}
-                  disabled={prod.stock <= 0}
-                  className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-left flex items-center justify-between gap-2 transition"
-                >
-                  <div>
-                    <div className="text-xl">{prod.image_emoji}</div>
-                    <div className="font-bold text-xs line-clamp-1 mt-1">{prod.title}</div>
-                    <div className="font-black text-xs text-emerald-700 dark:text-emerald-400">
-                      {formatRupiah(prod.price)}
+            {!posData?.products?.length ? (
+              <div className="p-6 rounded-xl bg-[var(--bg-subtle)] text-center text-sm text-[var(--text-secondary)]">
+                Toko belum memiliki produk. Tambahkan produk pertama di tab Studio Produk.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {posData.products.map((prod: any) => (
+                  <button
+                    key={prod.id}
+                    type="button"
+                    onClick={() => addToPosCart(prod)}
+                    disabled={prod.stock <= 0}
+                    className="min-h-[76px] p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:border-emerald-700 disabled:opacity-45 text-left flex items-center justify-between gap-2 transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-xs line-clamp-1">{prod.title}</div>
+                      <div className="font-extrabold text-sm text-[var(--brand-strong)] num-tabular mt-1">
+                        {formatRupiah(prod.price)}
+                      </div>
                     </div>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <span className="px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[11px] font-black">
-                      Stok: {prod.stock}
-                    </span>
-                    <div className="text-[10px] text-emerald-600 font-bold mt-1 flex items-center justify-end">
-                      <Plus className="w-3 h-3" /> Tambah
+                    <div className="text-right shrink-0">
+                      <span className="px-2 py-0.5 rounded-md bg-[var(--brand-soft)] text-[var(--brand-strong)] text-xs font-bold num-tabular">
+                        Stok: {prod.stock}
+                      </span>
+                      <div className="text-xs text-[var(--brand-strong)] font-bold mt-1 inline-flex items-center gap-0.5">
+                        <Plus size={13} aria-hidden="true" /> Tambah
+                      </div>
                     </div>
-                  </div>
-                </button>
-              ))}
-            </div>
+                  </button>
+                ))}
+              </div>
+            )}
 
-            {/* Buku Kas & Laba Rugi UMKM */}
-            <div className="pt-4 border-t dark:border-slate-800 space-y-3">
-              <h3 className="font-extrabold text-sm">📒 Pencatatan Kas & Pengeluaran Harian UMKM</h3>
-              <form onSubmit={handleRecordCashflow} className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
-                <select
-                  value={expenseForm.entry_type}
-                  onChange={(e) => setExpenseForm({ ...expenseForm, entry_type: e.target.value })}
-                  className="p-2 rounded-xl border dark:bg-slate-800"
-                >
-                  <option value="OUT">Pengeluaran (-)</option>
-                  <option value="IN">Pemasukan (+)</option>
-                </select>
-                <input
-                  type="number"
-                  value={expenseForm.amount}
-                  onChange={(e) =>
-                    setExpenseForm({ ...expenseForm, amount: Number(e.target.value) })
-                  }
-                  placeholder="Nominal Rp"
-                  className="p-2 rounded-xl border dark:bg-slate-800"
-                />
-                <input
-                  type="text"
-                  required
-                  value={expenseForm.note}
-                  onChange={(e) => setExpenseForm({ ...expenseForm, note: e.target.value })}
-                  placeholder="Keterangan (misal: Beli kemasan)"
-                  className="p-2 rounded-xl border dark:bg-slate-800"
-                />
+            <div className="pt-4 border-t border-[var(--border-subtle)] space-y-3">
+              <h3 className="font-bold text-sm">Pencatatan Buku Kas Harian UMKM</h3>
+              <form
+                onSubmit={handleRecordCashflow}
+                className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 text-xs items-end"
+              >
+                <div>
+                  <label htmlFor="cf-type" className="block font-bold mb-1">
+                    Jenis kas
+                  </label>
+                  <select
+                    id="cf-type"
+                    value={expenseForm.entry_type}
+                    onChange={(e) => setExpenseForm({ ...expenseForm, entry_type: e.target.value })}
+                    className="w-full min-h-[44px] px-2.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-primary)]"
+                  >
+                    <option value="OUT">Pengeluaran (-)</option>
+                    <option value="IN">Pemasukan (+)</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="cf-amount" className="block font-bold mb-1">
+                    Nominal (Rp)
+                  </label>
+                  <input
+                    id="cf-amount"
+                    type="number"
+                    min={1000}
+                    required
+                    value={expenseForm.amount}
+                    onChange={(e) =>
+                      setExpenseForm({ ...expenseForm, amount: Number(e.target.value) })
+                    }
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-primary)] num-tabular"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="cf-note" className="block font-bold mb-1">
+                    Keterangan
+                  </label>
+                  <input
+                    id="cf-note"
+                    type="text"
+                    required
+                    value={expenseForm.note}
+                    onChange={(e) => setExpenseForm({ ...expenseForm, note: e.target.value })}
+                    placeholder="Contoh: Beli kemasan"
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-primary)]"
+                  />
+                </div>
                 <button
                   type="submit"
-                  className="py-2 px-3 rounded-xl bg-slate-900 dark:bg-emerald-600 text-white font-bold"
+                  disabled={recordingCashflow}
+                  className="min-h-[44px] px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold disabled:opacity-60"
                 >
-                  Catat Kas
+                  {recordingCashflow ? 'Menyimpan...' : 'Catat Kas'}
                 </button>
               </form>
 
-              <div className="max-h-48 overflow-y-auto space-y-1.5 text-xs">
-                {posData?.ledger?.map((l: any) => (
-                  <div
-                    key={l.id}
-                    className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between"
-                  >
-                    <div>
-                      <span className="font-bold">{l.category}</span> —{' '}
-                      <span className="text-slate-500">{l.note}</span>
-                    </div>
-                    <span
-                      className={`font-black ${
-                        l.entry_type === 'IN' ? 'text-emerald-600' : 'text-rose-600'
-                      }`}
+              {!posData?.ledger?.length ? (
+                <p className="text-xs text-[var(--text-secondary)] py-3">
+                  Belum ada catatan arus kas untuk toko ini.
+                </p>
+              ) : (
+                <div className="max-h-52 overflow-y-auto space-y-2 text-xs">
+                  {posData.ledger.map((l: any) => (
+                    <div
+                      key={l.id}
+                      className="p-3 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] flex items-center justify-between gap-2"
                     >
-                      {l.entry_type === 'IN' ? '+' : '-'}
-                      {formatRupiah(l.amount)}
-                    </span>
-                  </div>
-                ))}
-              </div>
+                      <div>
+                        <span className="font-bold">{l.category}</span>:{' '}
+                        <span className="text-[var(--text-secondary)]">{l.note}</span>
+                      </div>
+                      <span
+                        className={`font-extrabold shrink-0 num-tabular ${
+                          l.entry_type === 'IN'
+                            ? 'text-[var(--brand-strong)]'
+                            : 'text-red-700 dark:text-red-300'
+                        }`}
+                      >
+                        {l.entry_type === 'IN' ? '+' : '-'}
+                        {formatRupiah(l.amount)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
-          {/* Right: POS Checkout & Thermal Receipt */}
-          <div className="lg:col-span-5 bg-white dark:bg-slate-900 rounded-3xl border p-5 space-y-4">
-            <h3 className="font-black text-base">Struk Kasir POS Aktif</h3>
+          <div className="lg:col-span-5 surface-card rounded-2xl p-5 space-y-4">
+            <h3 className="font-display font-bold text-lg">Struk Kasir POS Aktif</h3>
             {posCart.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-400 border border-dashed rounded-2xl">
-                Klik produk di sebelah kiri untuk melayani pembeli langsung di toko fisik/warung.
+              <div className="p-8 text-center text-xs text-[var(--text-secondary)] border border-dashed border-[var(--border-strong)] rounded-xl">
+                Pilih produk di sebelah kiri untuk melayani transaksi toko fisik.
               </div>
             ) : (
               <div className="space-y-2 text-xs">
                 {pricedItems.map((it) => (
-                  <div key={it.product_id} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800">
-                    <div>
-                      <div className="font-bold">{it.title}</div>
-                      <div className="text-slate-500">
+                  <div
+                    key={it.product_id}
+                    className="flex items-center justify-between gap-2 p-3 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)]"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold truncate">{it.title}</div>
+                      <div className="text-[var(--text-secondary)] num-tabular">
                         {it.qty} x {formatRupiah(it.price)}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-extrabold">{formatRupiah(it.qty * it.price)}</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="font-extrabold num-tabular">
+                        {formatRupiah(it.qty * it.price)}
+                      </span>
                       <button
+                        type="button"
+                        aria-label={`Hapus ${it.title} dari struk POS`}
                         onClick={() =>
                           setPosCart((prev) => prev.filter((x) => x.product_id !== it.product_id))
                         }
-                        className="text-rose-500 font-bold"
+                        className="grid h-11 w-11 place-items-center rounded-lg text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40"
                       >
-                        ✕
+                        <X size={16} aria-hidden="true" />
                       </button>
                     </div>
                   </div>
@@ -817,105 +1003,151 @@ export default function SellerCenterPage() {
               </div>
             )}
 
-            <div className="space-y-2.5 text-xs pt-2 border-t dark:border-slate-800">
-              <input
-                type="text"
-                value={posCustomer}
-                onChange={(e) => setPosCustomer(e.target.value)}
-                placeholder="Nama Pelanggan Fisik"
-                className="w-full p-2.5 rounded-xl border dark:bg-slate-800"
-              />
-              <div className="grid grid-cols-2 gap-2">
-                <select
-                  value={posPayment}
-                  onChange={(e) => setPosPayment(e.target.value)}
-                  className="p-2.5 rounded-xl border dark:bg-slate-800 font-bold"
-                >
-                  <option value="TUNAI">Uang Tunai</option>
-                  <option value="QRIS_TOKO">QRIS Toko Fisik</option>
-                </select>
+            <div className="space-y-3 text-xs pt-2 border-t border-[var(--border-subtle)]">
+              <div>
+                <label htmlFor="pos-customer" className="block font-bold mb-1">
+                  Nama pelanggan
+                </label>
                 <input
-                  type="number"
-                  disabled={posPayment !== 'TUNAI'} value={cashReceived}
-                  onChange={(e) => setCashReceived(Number(e.target.value))}
-                  placeholder="Uang Diterima"
-                  className="p-2.5 rounded-xl border dark:bg-slate-800 font-bold"
+                  id="pos-customer"
+                  type="text"
+                  value={posCustomer}
+                  onChange={(e) => setPosCustomer(e.target.value)}
+                  className="w-full min-h-[44px] px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-primary)] text-sm"
                 />
               </div>
 
-              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 space-y-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label htmlFor="pos-pay-method" className="block font-bold mb-1">
+                    Metode bayar
+                  </label>
+                  <select
+                    id="pos-pay-method"
+                    value={posPayment}
+                    onChange={(e) =>
+                      setPosPayment(e.target.value as 'TUNAI' | 'QRIS' | 'TRANSFER')
+                    }
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-primary)] font-semibold"
+                  >
+                    <option value="TUNAI">Uang Tunai</option>
+                    <option value="QRIS">QRIS Toko Fisik</option>
+                    <option value="TRANSFER">Transfer Bank</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="pos-cash-in" className="block font-bold mb-1">
+                    Uang diterima (Rp)
+                  </label>
+                  <input
+                    id="pos-cash-in"
+                    type="number"
+                    disabled={posPayment !== 'TUNAI'}
+                    value={cashReceived}
+                    onChange={(e) => setCashReceived(Number(e.target.value))}
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-primary)] font-bold num-tabular disabled:opacity-50"
+                  />
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-[var(--brand-soft)] space-y-1 num-tabular">
                 <div className="flex justify-between font-bold">
-                  <span>Total Belanja POS:</span>
+                  <span>Total belanja POS</span>
                   <span>{formatRupiah(posTotal)}</span>
                 </div>
-                <div className="flex justify-between text-emerald-700 dark:text-emerald-300 font-black">
-                  <span>Kembalian Tunai:</span>
-                  <span>{formatRupiah(posPayment === 'TUNAI' ? Math.max(0, cashReceived - posTotal) : 0)}</span>
+                <div className="flex justify-between text-[var(--brand-strong)] font-extrabold">
+                  <span>Kembalian tunai</span>
+                  <span>
+                    {formatRupiah(
+                      posPayment === 'TUNAI' ? Math.max(0, cashReceived - posTotal) : 0
+                    )}
+                  </span>
                 </div>
               </div>
 
               <button
-                onClick={handlePosCheckout}
-                disabled={processing || posCart.length === 0 || (posPayment === 'TUNAI' && cashReceived < posTotal)}
-                className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white font-black"
+                type="button"
+                onClick={() => void handlePosCheckout()}
+                disabled={
+                  processing ||
+                  posCart.length === 0 ||
+                  (posPayment === 'TUNAI' && cashReceived < posTotal)
+                }
+                className="w-full min-h-[48px] py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 dark:disabled:bg-slate-700 disabled:text-slate-600 dark:disabled:text-slate-400 text-white font-bold text-sm"
               >
-                Selesaikan Kasir POS & Sinkronkan Stok Online
+                {processing ? 'Menyimpan transaksi...' : 'Selesaikan POS & Sinkronkan Stok'}
               </button>
             </div>
 
             {lastPosReceipt && (
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-dashed text-xs font-mono space-y-1">
-                <div className="font-black text-emerald-600 flex items-center gap-1">
-                  <CheckCircle2 className="w-4 h-4" /> STRUK CETAK: {lastPosReceipt.receiptCode}
+              <div className="p-4 rounded-xl bg-[var(--bg-subtle)] border border-dashed border-[var(--border-strong)] text-xs font-mono space-y-1">
+                <div className="font-bold text-[var(--brand-strong)] flex items-center gap-1.5">
+                  <CheckCircle2 size={15} aria-hidden="true" />
+                  <span>STRUK: {lastPosReceipt.receiptCode}</span>
                 </div>
                 <div>Pelanggan: {lastPosReceipt.customerName}</div>
                 <div>Total: {formatRupiah(lastPosReceipt.totalAmount)}</div>
                 <div>Kembalian: {formatRupiah(lastPosReceipt.changeAmount)}</div>
-                <div className="text-[10px] text-slate-500 pt-1">
-                  Stok di Marketplace Online otomatis telah dipotong!
-                </div>
               </div>
             )}
           </div>
         </div>
       )}
 
-      {/* TAB 3: PESANAN MASUK & WHATSAPP BUSINESS GATEWAY */}
+      {/* TAB 3: PESANAN & WHATSAPP */}
       {activeTab === 'orders_wa' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-7 bg-white dark:bg-slate-900 rounded-3xl border p-5 space-y-3">
-            <h2 className="font-black text-base flex items-center gap-2">
-              <Package className="w-5 h-5 text-emerald-600" />
-              <span>Pesanan Marketplace Masuk ke Toko Ini</span>
+        <div role="tabpanel" className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-7 surface-card rounded-2xl p-5 space-y-3.5">
+            <h2 className="font-display font-bold text-lg flex items-center gap-2">
+              <Package size={19} aria-hidden="true" className="text-[var(--brand-strong)]" />
+              <span>Pesanan Marketplace Masuk</span>
             </h2>
             {sellerOrders.length === 0 ? (
-              <p className="text-xs text-slate-500">Belum ada pesanan masuk.</p>
+              <p className="py-6 text-sm text-[var(--text-secondary)]">
+                Belum ada pesanan masuk untuk toko ini.
+              </p>
             ) : (
               sellerOrders.map((o) => {
                 const target = nextOrderStep(o.order_status);
+                const awaitingPayment =
+                  o.payment_status === 'WAITING_AGENT_CASH' ||
+                  o.payment_status === 'WAITING_PAYMENT';
                 return (
-                  <div key={o.id} className="p-4 rounded-2xl border dark:border-slate-800 space-y-2 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-black text-emerald-700 dark:text-emerald-400">
-                        {o.order_code} — {o.buyer_name}
+                  <div
+                    key={o.id}
+                    className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-primary)] space-y-2.5 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-[var(--brand-strong)]">
+                        <span className="font-mono">{o.order_code}</span> · {o.buyer_name}
                       </span>
-                      <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[10px]">
-                        {o.order_status === 'MENUNGGU_BAYAR' ? 'Menunggu pembayaran' : stepLabels[o.order_status]}
+                      <span className="px-2.5 py-0.5 rounded-md bg-amber-200 text-amber-950 font-bold text-[11px]">
+                        {o.order_status === 'MENUNGGU_BAYAR'
+                          ? formatPaymentStatus(o.payment_status)
+                          : stepLabels[o.order_status]}
                       </span>
                     </div>
-                    <div className="text-slate-600 dark:text-slate-300">
-                      Kurir: <strong>{o.courier_name}</strong> • Total:{' '}
-                      <strong>{formatRupiah(o.grand_total)}</strong> ({o.payment_status})
+                    <div className="text-[var(--text-secondary)]">
+                      Kurir: <strong className="text-[var(--text-primary)]">{o.courier_name}</strong> · Total:{' '}
+                      <strong className="text-[var(--text-primary)] num-tabular">
+                        {formatRupiah(o.grand_total)}
+                      </strong>{' '}
+                      ({formatPaymentStatus(o.payment_status)})
                     </div>
                     {target === 'SELESAI' ? (
-                      <p>Menunggu konfirmasi penerimaan dari pembeli.</p>
-                    ) : target && o.payment_status !== 'WAITING_AGENT_CASH' ? (
+                      <p className="text-[var(--text-secondary)] font-medium">
+                        Menunggu konfirmasi penerimaan dari pembeli.
+                      </p>
+                    ) : target && !awaitingPayment ? (
                       <button
+                        type="button"
                         disabled={updatingOrder !== null}
-                        onClick={() => handleAdvanceSellerOrder(o.id, target)}
-                        className="px-4 py-3 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white font-bold disabled:opacity-60"
+                        onClick={() => void handleAdvanceSellerOrder(o.id, target)}
+                        className="min-h-[44px] px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold disabled:opacity-60"
                       >
-                        {updatingOrder === o.id ? 'Menyimpan…' : `Tandai ${stepLabels[target].toLowerCase()}`}
+                        {updatingOrder === o.id
+                          ? 'Menyimpan...'
+                          : `Tandai ${stepLabels[target].toLowerCase()}`}
                       </button>
                     ) : null}
                   </div>
@@ -924,169 +1156,214 @@ export default function SellerCenterPage() {
             )}
           </div>
 
-          <div className="lg:col-span-5 bg-white dark:bg-slate-900 rounded-3xl border p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="font-black text-sm flex items-center gap-2">
-                <MessageSquare className="w-4 h-4 text-emerald-600" />
-                <span>Log Notifikasi WhatsApp Business Penjual</span>
+          <div className="lg:col-span-5 surface-card rounded-2xl p-5 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display font-bold text-base flex items-center gap-2">
+                <MessageSquare size={18} aria-hidden="true" className="text-[var(--brand-strong)]" />
+                <span>Outbox Notifikasi WhatsApp</span>
               </h2>
               <button
-                onClick={handleTestWaGateway}
-                className="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-bold flex items-center gap-1"
+                type="button"
+                disabled={testingWa}
+                onClick={() => void handleTestWaGateway()}
+                className="min-h-[44px] px-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60"
               >
-                <Send className="w-3 h-3" /> Uji Kirim WA
+                <Send size={14} aria-hidden="true" />
+                <span>{testingWa ? 'Mengirim...' : 'Uji Kirim WA'}</span>
               </button>
             </div>
-            <p className="text-[11px] text-slate-500">
-              Pedagang daerah otomatis menerima rincian pesanan baru langsung ke WhatsApp tanpa takut terlewat!
+            <p className="text-xs text-[var(--text-secondary)]">
+              Catatan notifikasi pesanan yang diteruskan ke webhook WhatsApp atau tautan manual wa.me.
             </p>
-            <div className="space-y-2.5 max-h-96 overflow-y-auto">
-              {waLogs.map((log) => (
-                <div
-                  key={log.id}
-                  className="p-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs space-y-1.5"
-                >
-                  <div className="flex items-center justify-between text-[10px] font-bold text-emerald-800 dark:text-emerald-300">
-                    <span>WA → +{log.recipient_phone}</span>
-                    <span>{log.event_type}</span>
-                  </div>
-                  <p className="whitespace-pre-line text-[11px] text-slate-700 dark:text-slate-200 line-clamp-4">
-                    {log.message}
-                  </p>
-                  <a
-                    href={log.wa_me_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-400 underline"
-                  >
-                    Buka di WhatsApp <ExternalLink className="w-3 h-3" />
-                  </a>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 4: NUSAMODAL UMKM CREDIT SCORING & KUR DAERAH */}
-      {activeTab === 'financing' && finData && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-6 bg-white dark:bg-slate-900 rounded-3xl border p-6 space-y-4">
-            <div className="flex items-center gap-2 font-black text-base">
-              <TrendingUp className="w-5 h-5 text-emerald-600" />
-              <span>Scoring Kredit Internal UMKM (NusaModal & KUR Daerah)</span>
-            </div>
-
-            <div className="p-5 rounded-2xl bg-gradient-to-br from-emerald-900 to-teal-950 text-white flex items-center justify-between">
-              <div>
-                <div className="text-xs text-emerald-200">Skor Kelayakan Usaha Real-Time</div>
-                <div className="text-4xl font-black text-amber-300 mt-1">
-                  {finData.scoring.score}{' '}
-                  <span className="text-sm font-bold text-white">/ 850</span>
-                </div>
-                <div className="text-xs font-bold mt-1">{finData.scoring.tierLabel}</div>
-              </div>
-              <div className="text-right">
-                <div className="text-xs text-emerald-200">Sisa Limit Talangan Aktif</div>
-                <div className="text-lg font-black">
-                  {formatRupiah(finData.scoring.availableLimit)}
-                </div>
-              </div>
-            </div>
-
-            <div className="space-y-2.5 text-xs">
-              {finData.scoring.breakdown.map((b: any) => (
-                <div key={b.label}>
-                  <div className="flex justify-between font-bold mb-1">
-                    <span>{b.label}</span>
-                    <span>
-                      +{b.points} / {b.max} poin
-                    </span>
-                  </div>
-                  <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                    <div
-                      className="h-full bg-emerald-500 rounded-full"
-                      style={{ width: `${Math.min(100, (b.points / b.max) * 100)}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="lg:col-span-6 bg-white dark:bg-slate-900 rounded-3xl border p-6 space-y-4">
-            <h3 className="font-black text-base">Ajukan Pencairan Talangan Modal / KUR Mikro</h3>
-            <form onSubmit={handleApplyLoan} className="space-y-3 text-xs">
-              <div>
-                <label className="block font-bold mb-1">Pilih Skema Pembiayaan Produktif</label>
-                <select
-                  value={loanScheme}
-                  onChange={(e) => setLoanScheme(e.target.value)}
-                  className="w-full p-2.5 rounded-xl border dark:bg-slate-800 font-bold"
-                >
-                  <option>Talangan Panen & Produksi 0% (Subsidi BUMDes 30 Hari)</option>
-                  <option>Modal Kerja Bahan Baku Kriya/UMKM (Margin Mikro 0.5%/bln)</option>
-                  <option>Rujukan KUR Mikro BPD Bank Pembangunan Daerah</option>
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold mb-1">Nominal Pencairan (Rp)</label>
-                  <input
-                    type="number"
-                    min={500000}
-                    step={500000}
-                    value={loanAmount}
-                    onChange={(e) => setLoanAmount(Number(e.target.value))}
-                    className="w-full p-2.5 rounded-xl border dark:bg-slate-800 font-bold"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold mb-1">Tenor (Bulan)</label>
-                  <select
-                    value={loanTenor}
-                    onChange={(e) => setLoanTenor(Number(e.target.value))}
-                    className="w-full p-2.5 rounded-xl border dark:bg-slate-800 font-bold"
-                  >
-                    <option value={1}>1 Bulan (Pasca Panen)</option>
-                    <option value={3}>3 Bulan</option>
-                    <option value={6}>6 Bulan</option>
-                    <option value={12}>12 Bulan (KUR Mikro)</option>
-                  </select>
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                className="w-full py-3 rounded-2xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-sm shadow"
-              >
-                Cairkan {formatRupiah(loanAmount)} ke Saldo NusaPay Instan
-              </button>
-            </form>
-
-            {finData.loans?.length > 0 && (
-              <div className="pt-3 border-t dark:border-slate-800 space-y-2 text-xs">
-                <div className="font-extrabold">Riwayat Fasilitas Modal Aktif:</div>
-                {finData.loans.map((ln: any) => (
+            {waLogs.length === 0 ? (
+              <p className="py-6 text-xs text-[var(--text-secondary)]">
+                Belum ada log notifikasi WhatsApp untuk toko ini.
+              </p>
+            ) : (
+              <div className="space-y-2.5 max-h-96 overflow-y-auto">
+                {waLogs.map((log) => (
                   <div
-                    key={ln.id}
-                    className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 flex items-center justify-between"
+                    key={log.id}
+                    className="p-3.5 rounded-xl bg-[var(--brand-soft)] border border-emerald-700/25 text-xs space-y-1.5"
                   >
-                    <div>
-                      <div className="font-bold">{ln.scheme_name}</div>
-                      <div className="text-[11px] text-slate-500">
-                        Cicilan: {formatRupiah(ln.monthly_installment)}/bln ({ln.tenor_months} bln)
-                      </div>
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-bold text-[var(--brand-strong)]">
+                      <span className="font-mono">+{log.recipient_phone}</span>
+                      <span>{formatWaEvent(log.event_type)}</span>
                     </div>
-                    <span className="font-black text-emerald-600">
-                      {formatRupiah(ln.principal_amount)}
-                    </span>
+                    <p className="whitespace-pre-line text-xs text-[var(--text-primary)] line-clamp-4">
+                      {log.message}
+                    </p>
+                    <a
+                      href={log.wa_me_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex min-h-[36px] items-center gap-1 text-xs font-bold text-[var(--brand-strong)] underline"
+                    >
+                      <span>Buka di WhatsApp</span>
+                      <ExternalLink size={13} aria-hidden="true" />
+                    </a>
                   </div>
                 ))}
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* TAB 4: NUSAMODAL */}
+      {activeTab === 'financing' && (
+        <div role="tabpanel">
+          {!finData ? (
+            <div className="surface-card rounded-2xl p-8 text-center text-sm text-[var(--text-secondary)]">
+              Data pembiayaan belum tersedia. Muat ulang halaman untuk memeriksa ulang.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <div className="lg:col-span-6 surface-card rounded-2xl p-6 space-y-4">
+                <h2 className="font-display font-bold text-lg flex items-center gap-2">
+                  <TrendingUp size={19} aria-hidden="true" className="text-[var(--brand-strong)]" />
+                  <span>Skor Kelayakan Usaha UMKM (NusaModal)</span>
+                </h2>
+
+                <div className="p-5 rounded-xl bg-[#0e1b17] text-white flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <div className="text-xs text-emerald-200">Skor Kelayakan Internal</div>
+                    <div className="text-4xl font-extrabold text-amber-300 mt-1 num-tabular">
+                      {finData.scoring.score}{' '}
+                      <span className="text-sm font-semibold text-white">/ 850</span>
+                    </div>
+                    <div className="text-xs font-semibold text-slate-200 mt-1">
+                      {finData.scoring.tierLabel}
+                    </div>
+                  </div>
+                  <div className="text-left sm:text-right">
+                    <div className="text-xs text-emerald-200">Sisa Limit Aktif</div>
+                    <div className="text-lg font-extrabold num-tabular">
+                      {formatRupiah(finData.scoring.availableLimit)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-3 text-xs">
+                  {finData.scoring.breakdown.map((b: any) => (
+                    <div key={b.label}>
+                      <div className="flex justify-between font-bold mb-1 num-tabular">
+                        <span>{b.label}</span>
+                        <span>
+                          +{b.points} / {b.max} poin
+                        </span>
+                      </div>
+                      <div className="h-2.5 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-700 rounded-full"
+                          style={{ width: `${Math.min(100, (b.points / b.max) * 100)}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="lg:col-span-6 surface-card rounded-2xl p-6 space-y-4">
+                <h3 className="font-display font-bold text-lg">Ajukan Fasilitas Modal Kerja</h3>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  {demoMode
+                    ? 'Mode demo: pengajuan yang memenuhi syarat langsung disimulasikan cair ke saldo NusaPay.'
+                    : 'Mode non-demo: pengajuan dicatat dengan status menunggu verifikasi tanpa pencairan otomatis.'}
+                </p>
+
+                <form onSubmit={handleApplyLoan} className="space-y-3.5 text-xs">
+                  <div>
+                    <label htmlFor="loan-scheme" className="block font-bold mb-1">
+                      Pilih skema pembiayaan (ditentukan server berdasarkan skor)
+                    </label>
+                    <select
+                      id="loan-scheme"
+                      value={loanSchemeId}
+                      onChange={(e) =>
+                        setLoanSchemeId(
+                          e.target.value as 'talangan_0' | 'kur_daerah' | 'modal_panen'
+                        )
+                      }
+                      className="w-full min-h-[44px] px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-primary)] font-semibold"
+                    >
+                      {FINANCING_SCHEMES.map((s) => (
+                        <option key={s.id} value={s.id} disabled={activeScore < s.minScore}>
+                          {s.label} (Min. skor {s.minScore})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="loan-amount" className="block font-bold mb-1">
+                        Nominal pengajuan (Rp)
+                      </label>
+                      <input
+                        id="loan-amount"
+                        type="number"
+                        min={500000}
+                        step={500000}
+                        value={loanAmount}
+                        onChange={(e) => setLoanAmount(Number(e.target.value))}
+                        className="w-full min-h-[44px] px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-primary)] font-bold num-tabular"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="loan-tenor" className="block font-bold mb-1">
+                        Tenor (bulan)
+                      </label>
+                      <select
+                        id="loan-tenor"
+                        value={loanTenor}
+                        onChange={(e) => setLoanTenor(Number(e.target.value))}
+                        className="w-full min-h-[44px] px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-primary)] font-semibold"
+                      >
+                        <option value={1}>1 Bulan</option>
+                        <option value={3}>3 Bulan</option>
+                        <option value={6}>6 Bulan</option>
+                        <option value={12}>12 Bulan</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={applyingLoan}
+                    className="w-full min-h-[48px] py-3 rounded-xl bg-[#b45309] hover:bg-[#92400e] text-white font-bold text-sm disabled:opacity-60 num-tabular"
+                  >
+                    {applyingLoan
+                      ? 'Memproses pengajuan...'
+                      : `Ajukan Modal ${formatRupiah(loanAmount)}`}
+                  </button>
+                </form>
+
+                {finData.loans?.length > 0 && (
+                  <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2 text-xs">
+                    <div className="font-bold">Riwayat fasilitas modal:</div>
+                    {finData.loans.map((ln: any) => (
+                      <div
+                        key={ln.id}
+                        className="p-3 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] flex items-center justify-between gap-2"
+                      >
+                        <div>
+                          <div className="font-bold">{ln.scheme_name}</div>
+                          <div className="text-[var(--text-secondary)] num-tabular">
+                            Cicilan: {formatRupiah(ln.monthly_installment)}/bln ({ln.tenor_months}{' '}
+                            bln) · {ln.status.replace(/_/g, ' ')}
+                          </div>
+                        </div>
+                        <span className="font-extrabold text-[var(--brand-strong)] num-tabular shrink-0">
+                          {formatRupiah(ln.principal_amount)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

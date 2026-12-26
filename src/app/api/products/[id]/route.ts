@@ -1,8 +1,19 @@
-import { authorize, failure, validBody } from '@/lib/access';
-import { productPhoto } from '@/lib/catalog';
 import { NextResponse } from 'next/server';
+import { authorize, failure } from '@/lib/access';
+import { productPhoto } from '@/lib/catalog';
 import { getDb } from '@/lib/db';
 import { parseWholesaleTiers } from '@/lib/pricing';
+import {
+  asOptionalBool,
+  asOptionalInt,
+  asOptionalString,
+  asRequiredString,
+  asSafeImageUrl,
+  handleRouteError,
+  isPlainObject,
+  privateJson,
+  safeParseVariants,
+} from '@/lib/validation';
 
 export const runtime = 'nodejs';
 
@@ -13,13 +24,16 @@ export async function GET(
   const db = getDb();
   const { id } = await context.params;
   const numId = Number(id);
+  if (!Number.isSafeInteger(numId) || numId < 1) {
+    return failure('ID produk tidak valid.', 400);
+  }
 
   const product = db
     .prepare(
       `SELECT p.*,
               s.name as store_name, s.slug as store_slug, s.badge as store_badge,
               s.cert_number, s.cert_authority, s.island, s.province, s.kabupaten,
-              s.hub_name, s.phone_wa as store_phone_wa, s.avatar_emoji as store_emoji,
+              s.hub_name, s.avatar_emoji as store_emoji,
               s.rating as store_rating, s.description as store_description
        FROM products p
        JOIN stores s ON s.id = p.store_id
@@ -28,18 +42,18 @@ export async function GET(
     .get(numId);
 
   if (!product) {
-    return NextResponse.json({ error: 'Produk tidak ditemukan' }, { status: 404 });
+    return NextResponse.json({ error: 'Produk tidak ditemukan.' }, { status: 404 });
   }
 
   const reviews = db
-    .prepare(`SELECT * FROM reviews WHERE product_id = ? ORDER BY id DESC`)
+    .prepare(`SELECT * FROM reviews WHERE product_id = ? ORDER BY id DESC LIMIT 50`)
     .all(numId);
 
   const discussions = db
-    .prepare(`SELECT * FROM discussions WHERE product_id = ? ORDER BY id DESC`)
+    .prepare(`SELECT * FROM discussions WHERE product_id = ? ORDER BY id DESC LIMIT 50`)
     .all(numId);
 
-  const related = db
+  const relatedRows = db
     .prepare(
       `SELECT p.*, s.name as store_name, s.kabupaten, s.province, s.badge as store_badge
        FROM products p
@@ -49,12 +63,17 @@ export async function GET(
     )
     .all(numId, product.cultural_tag, product.island);
 
+  const related = relatedRows.map((row: Record<string, unknown>) => ({
+    ...row,
+    image_url: productPhoto(String(row.sku || ''), (row.image_url as string | null) ?? null),
+  }));
+
   return NextResponse.json({
     product: {
       ...product,
       image_url: productPhoto(product.sku, product.image_url),
       wholesale_tiers: parseWholesaleTiers(product.wholesale_tiers_json),
-      variants: JSON.parse(product.variants_json || '["Standar"]'),
+      variants: safeParseVariants(product.variants_json),
     },
     reviews,
     discussions,
@@ -70,36 +89,85 @@ export async function PATCH(
   if (actor instanceof NextResponse) return actor;
   const db = getDb();
   const { id } = await context.params;
+  const numId = Number(id);
+  if (!Number.isSafeInteger(numId) || numId < 1) {
+    return failure('ID produk tidak valid.', 400);
+  }
   const body = await req.json().catch(() => null);
-  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
+  if (!isPlainObject(body)) return failure('Isi permintaan tidak valid.');
 
-  if (!db.prepare('SELECT id FROM products WHERE id = ? AND store_id = ?').get(Number(id), actor.storeId)) {
-    return failure('Produk tidak ditemukan.', 404);
-  }
-  if ((body.price !== undefined && (!Number.isSafeInteger(body.price) || body.price < 1 || body.price > 1e10)) ||
-      (body.stock !== undefined && (!Number.isSafeInteger(body.stock) || body.stock < 0 || body.stock > 100000))) {
-    return failure('Harga atau stok tidak valid.');
-  }
-  db.prepare(
-    `UPDATE products
-     SET price = COALESCE(?, price),
-         stock = COALESCE(?, stock),
-         is_flash_sale = COALESCE(?, is_flash_sale),
-         is_preorder = COALESCE(?, is_preorder),
-         harvest_date = COALESCE(?, harvest_date),
-         image_url = COALESCE(?, image_url)
-     WHERE id = ?`
-  ).run(
-    body.price !== undefined ? Number(body.price) : null,
-    body.stock !== undefined ? Number(body.stock) : null,
-    body.is_flash_sale !== undefined ? (body.is_flash_sale ? 1 : 0) : null,
-    body.is_preorder !== undefined ? (body.is_preorder ? 1 : 0) : null,
-    body.harvest_date !== undefined ? body.harvest_date : null,
-    body.image_url !== undefined ? body.image_url : null,
-    Number(id)
-  );
+  try {
+    const existing = db
+      .prepare('SELECT id, stock, is_preorder, preorder_quota FROM products WHERE id = ? AND store_id = ?')
+      .get(numId, actor.storeId);
+    if (!existing) return failure('Produk tidak ditemukan.', 404);
 
-  return NextResponse.json({ ok: true });
+    const price =
+      body.price !== undefined
+        ? asOptionalInt(body.price, 'Harga', existing.price, { min: 100, max: 10_000_000_000 })
+        : null;
+    const stock =
+      body.stock !== undefined
+        ? asOptionalInt(body.stock, 'Stok', existing.stock, { min: 0, max: 100000 })
+        : null;
+    const isFlashSale =
+      body.is_flash_sale !== undefined
+        ? asOptionalBool(body.is_flash_sale, 'Flash sale', false)
+          ? 1
+          : 0
+        : null;
+    const isPreorder =
+      body.is_preorder !== undefined
+        ? asOptionalBool(body.is_preorder, 'Mode pre-order', false)
+          ? 1
+          : 0
+        : null;
+    const harvestDate =
+      body.harvest_date !== undefined
+        ? asOptionalString(body.harvest_date, 'Tanggal panen', { max: 80 }) || null
+        : null;
+    const imageUrl =
+      body.image_url !== undefined ? asSafeImageUrl(body.image_url) : undefined;
+
+    let preorderQuota: number | null =
+      body.preorder_quota !== undefined
+        ? asOptionalInt(body.preorder_quota, 'Kuota pre-order', existing.preorder_quota, {
+            min: 0,
+            max: 100000,
+          })
+        : null;
+    // Prevent toggling is_preorder on with zero quota, which would make the product unbuyable.
+    if (isPreorder === 1 && preorderQuota === null && existing.preorder_quota <= 0) {
+      preorderQuota = Math.max(1, stock ?? existing.stock);
+    }
+
+    db.prepare(
+      `UPDATE products
+       SET price = COALESCE(?, price),
+           stock = COALESCE(?, stock),
+           is_flash_sale = COALESCE(?, is_flash_sale),
+           is_preorder = COALESCE(?, is_preorder),
+           preorder_quota = COALESCE(?, preorder_quota),
+           harvest_date = COALESCE(?, harvest_date),
+           image_url = CASE WHEN ? = 1 THEN ? ELSE image_url END
+       WHERE id = ? AND store_id = ?`
+    ).run(
+      price,
+      stock,
+      isFlashSale,
+      isPreorder,
+      preorderQuota,
+      harvestDate,
+      imageUrl !== undefined ? 1 : 0,
+      imageUrl ?? null,
+      numId,
+      actor.storeId
+    );
+
+    return privateJson({ ok: true });
+  } catch (err) {
+    return handleRouteError(err, 'Gagal memperbarui produk.', 'product_patch_failed');
+  }
 }
 
 export async function POST(
@@ -110,39 +178,47 @@ export async function POST(
   if (actor instanceof NextResponse) return actor;
   const db = getDb();
   const { id } = await context.params;
-  const userId = actor.userId;
-  const user = db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId);
+  const numId = Number(id);
+  if (!Number.isSafeInteger(numId) || numId < 1) {
+    return failure('ID produk tidak valid.', 400);
+  }
   const body = await req.json().catch(() => null);
-  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
+  if (!isPlainObject(body)) return failure('Isi permintaan tidak valid.');
 
-  if (!db.prepare('SELECT id FROM products WHERE id = ?').get(Number(id))) return failure('Produk tidak ditemukan.', 404);
-  if (body.action === 'ask') {
-    if (!body.question?.trim()) {
-      return NextResponse.json({ error: 'Pertanyaan kosong' }, { status: 400 });
+  try {
+    const product = db.prepare('SELECT id FROM products WHERE id = ?').get(numId);
+    if (!product) return failure('Produk tidak ditemukan.', 404);
+
+    if (body.action === 'ask') {
+      const question = asRequiredString(body.question, 'Pertanyaan', { min: 2, max: 1000 });
+      const autoAnswer = asOptionalBool(body.autoAnswer, 'Balasan otomatis', true);
+      const user = db.prepare(`SELECT name, role FROM users WHERE id = ?`).get(actor.userId);
+      const storeRow = db
+        .prepare(`SELECT s.name FROM products p JOIN stores s ON s.id = p.store_id WHERE p.id = ?`)
+        .get(numId);
+
+      db.prepare(
+        `INSERT INTO discussions (product_id, user_name, user_role, question, answer, answered_by)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ).run(
+        numId,
+        user?.name || 'Pembeli Nusantara',
+        user?.role || 'buyer',
+        question,
+        autoAnswer
+          ? 'Balasan otomatis simulasi: terima kasih atas pertanyaannya. Stok dan opsi pengiriman melalui Hub BUMDes atau Kurir Lokal mengikuti deskripsi produk.'
+          : null,
+        autoAnswer ? `${storeRow?.name || 'Penjual UMKM'} (Simulasi)` : null
+      );
+      return privateJson({ ok: true });
     }
-    const storeRow = db
-      .prepare(`SELECT s.name FROM products p JOIN stores s ON s.id = p.store_id WHERE p.id = ?`)
-      .get(Number(id));
-    // Auto-helpful initial merchant acknowledgement if seller hasn't replied manually
-    db.prepare(
-      `INSERT INTO discussions (product_id, user_name, user_role, question, answer, answered_by)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    ).run(
-      Number(id),
-      user?.name || 'Pembeli Nusantara',
-      user?.role || 'buyer',
-      body.question.trim(),
-      body.autoAnswer === false
-        ? null
-        : 'Terima kasih atas pertanyaannya Kak! Stok & pengiriman via Hub BUMDes / Kurir Lokal siap kami layani sesuai deskripsi produk.',
-      body.autoAnswer === false ? null : storeRow?.name || 'Penjual UMKM'
-    );
-    return NextResponse.json({ ok: true });
-  }
 
-  if (body.action === 'review') {
-    return failure('Beri ulasan dari pesanan yang sudah selesai di Riwayat Pesanan.', 403);
-  }
+    if (body.action === 'review') {
+      return failure('Beri ulasan dari pesanan yang sudah selesai di Riwayat Pesanan.', 403);
+    }
 
-  return NextResponse.json({ error: 'Action tidak valid' }, { status: 400 });
+    return failure('Aksi produk tidak dikenali.', 400);
+  } catch (err) {
+    return handleRouteError(err, 'Gagal mengirim pertanyaan produk.', 'product_post_failed');
+  }
 }

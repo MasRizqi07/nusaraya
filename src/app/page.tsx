@@ -2,11 +2,29 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Ticket, Map, Plane, Store, RotateCcw, MessageCircle } from 'lucide-react';
+import {
+  Ticket,
+  Map,
+  Plane,
+  Store,
+  RotateCcw,
+  MessageCircle,
+  MapPin,
+  Star,
+  Clock,
+  BadgeCheck,
+  ArrowRight,
+} from 'lucide-react';
 import { MarketHighlights, FlashHeading, type Highlight } from '@/components/MarketHighlights';
 import type { Product } from '@/lib/catalog';
 import { useApp } from '@/context/AppContext';
-import { CULTURAL_CATEGORIES, ISLAND_REGIONS, formatRupiah } from '@/lib/format';
+import {
+  CULTURAL_CATEGORIES,
+  ISLAND_REGIONS,
+  formatRating,
+  formatRupiah,
+  formatStoreBadge,
+} from '@/lib/format';
 import { ProductCardNusa } from '@/components/ProductCardNusa';
 import { PpobQuickWidget } from '@/components/PpobQuickWidget';
 
@@ -29,7 +47,7 @@ function Skeleton() {
       {Array.from({ length: 5 }, (_, i) => (
         <div
           key={i}
-          className="rounded-2xl bg-stone-100 dark:bg-slate-800 h-96 motion-safe:animate-pulse"
+          className="rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] h-96 motion-safe:animate-pulse"
         />
       ))}
     </div>
@@ -56,7 +74,6 @@ export default function HomePage() {
       name: string;
       badge: string;
       rating: number;
-      avatar_emoji: string;
       kabupaten: string;
       province: string;
       cert_number: string | null;
@@ -77,7 +94,6 @@ export default function HomePage() {
   const [jastipTrips, setJastipTrips] = useState<
     {
       id: number;
-      avatar_emoji: string;
       origin_city: string;
       destination_city: string;
       remaining_kg: number;
@@ -90,7 +106,6 @@ export default function HomePage() {
   >([]);
   const [loading, setLoading] = useState(true);
 
-  // Rich Multi-Dimensional Geo & Cultural Filters (Pillar 4)
   const [selectedIsland, setSelectedIsland] = useState<string>('');
   const [selectedProvince, setSelectedProvince] = useState<string>('');
   const [selectedKabupaten, setSelectedKabupaten] = useState<string>('');
@@ -136,9 +151,9 @@ export default function HomePage() {
             throw new Error('cache');
           setProducts(cache.products);
           setStores(cache.stores);
-          setNotice('Katalog tersimpan. Harga dan stok dapat berubah saat online.');
+          setNotice('Menampilkan katalog tersimpan offline. Harga dan stok diperiksa ulang saat online.');
         } catch {
-          setNotice('Katalog gagal dimuat. Periksa koneksi internet.');
+          setNotice('Katalog gagal dimuat. Periksa koneksi internet lalu coba lagi.');
         }
       } finally {
         if (!controller.signal.aborted) setLoading(false);
@@ -148,14 +163,14 @@ export default function HomePage() {
     if (!isNetworkOffline) {
       load('/api/vouchers')
         .then((data) => {
-          if (!signal.aborted) setVouchers(data.vouchers);
+          if (!signal.aborted) setVouchers(data.vouchers || []);
         })
         .catch(() => {
           if (!controller.signal.aborted) setVouchers([]);
         });
       load('/api/jastip')
         .then((data) => {
-          if (!signal.aborted) setJastipTrips(data.trips.slice(0, 3));
+          if (!signal.aborted) setJastipTrips((data.trips || []).slice(0, 3));
         })
         .catch(() => {
           if (!controller.signal.aborted) setJastipTrips([]);
@@ -169,7 +184,7 @@ export default function HomePage() {
 
   async function claim(voucherId?: number) {
     if (pending) return;
-    if (!user) return showToast('Masuk dahulu melalui menu akun.', 'info');
+    if (!user) return showToast('Masuk terlebih dahulu melalui menu akun.', 'info');
     setPending(true);
     try {
       const res = await fetch(voucherId ? '/api/vouchers' : '/api/wallet', {
@@ -177,19 +192,20 @@ export default function HomePage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(voucherId ? { voucher_id: voucherId } : { action: 'checkin' }),
       });
-      const data = await res.json();
-      if (!res.ok) return showToast(data.error, 'error');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return showToast(data.error || 'Permintaan klaim gagal.', 'error');
       await refreshAuth();
-      if (voucherId)
+      if (voucherId) {
         setVouchers((list) =>
           list.map((v) => (v.id === voucherId ? { ...v, is_claimed: true } : v))
         );
+      }
       showToast(
-        data.message || 'Voucher siap dipakai saat checkout.',
+        data.message || 'Voucher berhasil diklaim dan siap dipakai saat checkout.',
         data.ok ? 'success' : 'info'
       );
     } catch {
-      showToast('Klaim gagal. Periksa koneksi.', 'error');
+      showToast('Klaim gagal. Periksa koneksi internet Anda.', 'error');
     } finally {
       setPending(false);
     }
@@ -209,7 +225,6 @@ export default function HomePage() {
   const activeIslandMeta = ISLAND_REGIONS.find((i) => i.id === selectedIsland);
   const activeProvinceMeta = activeIslandMeta?.provinces.find((p) => p.name === selectedProvince);
 
-  // Client-side instant filtering (works seamlessly both Online AND in Offline Cache Mode!)
   const filteredProducts = useMemo(() => {
     let list = [...products];
     const q = searchQuery.trim().toLowerCase();
@@ -277,7 +292,9 @@ export default function HomePage() {
 
   return (
     <div className="market-width pt-4 sm:pt-6">
-      <MarketHighlights explore={explore} checkIn={() => claim()} />
+      <MarketHighlights explore={explore} checkIn={() => void claim()} />
+
+      {/* Flash Sale Row */}
       <section className="pt-6">
         <FlashHeading onAll={() => explore('flash')} />
         {loading ? (
@@ -289,35 +306,43 @@ export default function HomePage() {
             ))}
           </div>
         ) : (
-          <p>{notice || 'Belum ada produk promo.'}</p>
+          <div className="surface-card rounded-2xl p-6 text-sm text-[var(--text-secondary)]">
+            {notice || 'Belum ada produk promo aktif saat ini.'}
+          </div>
         )}
       </section>
-      <div className="mt-9 space-y-8">
+
+      <div className="mt-10 space-y-10">
+        {/* Main Product Catalog */}
         <section id="katalog-utama" className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight">
+            <h2 className="text-xl sm:text-2xl font-bold tracking-tight">
               {searchQuery
-                ? 'Hasil pencarian'
+                ? `Hasil pencarian "${searchQuery}"`
                 : quickMode === 'saved'
-                  ? 'Favorit saya'
-                  : 'Jelajahi produk'}
+                ? 'Daftar favorit saya'
+                : 'Katalog produk UMKM'}
               <span
-                className="text-sm font-medium text-slate-500 dark:text-slate-300 ml-2"
+                className="text-sm font-sans font-semibold text-[var(--text-secondary)] ml-2 num-tabular"
                 aria-live="polite"
               >
-                {filteredProducts.length} produk
+                ({filteredProducts.length} produk)
               </span>
             </h2>
             <button
-              className="flex gap-1 text-sm items-center text-emerald-800 dark:text-emerald-300 font-bold"
+              type="button"
+              className="inline-flex min-h-[44px] items-center gap-1.5 px-3 rounded-xl text-sm text-[var(--brand-strong)] font-bold hover:bg-[var(--bg-subtle)]"
               onClick={resetAllFilters}
             >
-              <RotateCcw size={15} /> Reset filter
+              <RotateCcw size={15} aria-hidden="true" /> Reset filter
             </button>
           </div>
-          <div className="flex flex-wrap gap-2">
+
+          <div className="flex flex-wrap items-center gap-2">
             <select
-              aria-label="Kategori"
+              id="catalog-culture-filter"
+              name="culture"
+              aria-label="Filter kategori budaya"
               value={selectedCulture}
               onChange={(e) => setSelectedCulture(e.target.value)}
             >
@@ -329,7 +354,9 @@ export default function HomePage() {
               ))}
             </select>
             <select
-              aria-label="Filter produk"
+              id="catalog-mode-filter"
+              name="mode"
+              aria-label="Filter jenis layanan produk"
               value={quickMode}
               onChange={(e) => setQuickMode(e.target.value)}
             >
@@ -339,31 +366,60 @@ export default function HomePage() {
                 </option>
               ))}
             </select>
-            <select aria-label="Urutkan" value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
+            <select
+              id="catalog-sort-select"
+              name="sort"
+              aria-label="Urutkan produk"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+            >
               <option value="popular">Terlaris</option>
               <option value="price_asc">Harga termurah</option>
               <option value="price_desc">Harga tertinggi</option>
-              <option value="rating">Rating tertinggi</option>
+              <option value="rating">Penilaian tertinggi</option>
             </select>
             <a
               href="#wilayah"
-              className="inline-flex items-center gap-1 px-3 text-sm font-semibold"
+              className="inline-flex min-h-[44px] items-center gap-1.5 px-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] text-sm font-semibold hover:border-emerald-700"
             >
-              <Map size={16} />
-              {selectedKabupaten || selectedProvince || activeIslandMeta?.shortLabel || 'Wilayah'}
+              <Map size={16} aria-hidden="true" className="text-[var(--brand-strong)]" />
+              <span>
+                {selectedKabupaten || selectedProvince || activeIslandMeta?.shortLabel || 'Pilih wilayah'}
+              </span>
             </a>
           </div>
+
           {selectedStoreId && (
-            <p>Toko pilihan · {stores.find((s) => s.id === selectedStoreId)?.name}</p>
-          )}
-          {notice && (
-            <div role="status" className="rounded-xl p-4 text-sm bg-amber-100 text-amber-950">
-              {notice}
-              <button className="ml-3 font-bold underline" onClick={() => retry((n) => n + 1)}>
-                Coba lagi
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="font-semibold text-[var(--text-secondary)]">
+                Menampilkan toko: <strong>{stores.find((s) => s.id === selectedStoreId)?.name}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedStoreId(null)}
+                className="min-h-[36px] px-2.5 rounded-lg text-xs font-bold text-red-700 dark:text-red-300 underline"
+              >
+                Tampilkan semua toko
               </button>
             </div>
           )}
+
+          {notice && (
+            <div
+              role="status"
+              className="rounded-xl p-4 text-sm bg-amber-100 dark:bg-amber-950/60 border border-amber-700/30 text-amber-950 dark:text-amber-100 flex flex-wrap items-center justify-between gap-2"
+            >
+              <span>{notice}</span>
+              <button
+                type="button"
+                className="min-h-[44px] px-3 rounded-lg font-bold underline"
+                onClick={() => retry((n) => n + 1)}
+              >
+                Muat ulang
+              </button>
+            </div>
+          )}
+
           {loading ? (
             <Skeleton />
           ) : filteredProducts.length ? (
@@ -373,92 +429,106 @@ export default function HomePage() {
               ))}
             </div>
           ) : (
-            <div className="rounded-2xl border p-8 text-center">
-              <h3 className="font-bold">
-                {quickMode === 'saved' ? 'Belum ada favorit yang cocok' : 'Produk tidak ditemukan'}
+            <div className="surface-card rounded-2xl p-8 text-center space-y-3">
+              <h3 className="font-bold text-base">
+                {quickMode === 'saved'
+                  ? 'Belum ada produk di daftar favorit Anda'
+                  : 'Tidak ada produk yang cocok dengan filter ini'}
               </h3>
+              <p className="text-sm text-[var(--text-secondary)]">
+                Coba ubah kata kunci pencarian atau reset filter wilayah dan kategori.
+              </p>
               <button
+                type="button"
                 onClick={resetAllFilters}
-                className="mt-3 text-sm font-bold text-emerald-700 dark:text-emerald-300"
+                className="min-h-[44px] px-5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-sm font-bold text-white"
               >
                 Tampilkan semua produk
               </button>
             </div>
           )}
         </section>
+
+        {/* PPOB Widget */}
         <div id="ppob">
           <PpobQuickWidget />
         </div>
-        <div id="voucher">
-          {!vouchers.length && <p>Voucher belum tersedia.</p>}
-          {/* SECTION 5: PUSAT KLAIM VOUCHER GRATIS ONGKIR & SUBSIDI DAERAH */}
-          {vouchers.length > 0 && (
-            <section className="space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="font-extrabold text-base flex items-center gap-2">
-                  <Ticket className="w-5 h-5 text-emerald-600" />
-                  <span>Klaim Voucher Gratis Ongkir Hub BUMDes & Diskon UMKM</span>
-                </h2>
-                <Link
-                  prefetch={false}
-                  href="/checkout"
-                  className="text-xs font-bold text-emerald-600 hover:underline"
+
+        {/* Voucher Claim Center */}
+        <section id="voucher" className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg sm:text-xl font-bold flex items-center gap-2">
+              <Ticket size={20} aria-hidden="true" className="text-[var(--brand-strong)]" />
+              <span>Voucher Ongkir Hub BUMDes & Diskon UMKM</span>
+            </h2>
+            <Link
+              prefetch={false}
+              href="/checkout"
+              className="inline-flex min-h-[44px] items-center gap-1 text-sm font-bold text-[var(--brand-strong)] hover:underline"
+            >
+              <span>Gunakan di Checkout</span>
+              <ArrowRight size={15} aria-hidden="true" />
+            </Link>
+          </div>
+
+          {!vouchers.length ? (
+            <div className="surface-card rounded-2xl p-6 text-sm text-[var(--text-secondary)]">
+              {isNetworkOffline
+                ? 'Daftar voucher tidak tersedia dalam mode offline.'
+                : 'Belum ada voucher aktif saat ini.'}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              {vouchers.map((v) => (
+                <div
+                  key={v.id}
+                  className="surface-card p-4 rounded-2xl flex flex-col justify-between gap-3"
                 >
-                  Gunakan di Checkout →
-                </Link>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                {vouchers.map((v) => (
-                  <div
-                    key={v.id}
-                    className="p-3.5 rounded-2xl bg-gradient-to-br from-emerald-50 to-teal-50 dark:from-slate-900 dark:to-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 flex flex-col justify-between gap-2"
-                  >
-                    <div>
-                      <span className="text-[10px] font-black px-2 py-0.5 rounded bg-emerald-600 text-white">
-                        {v.badge_text}
-                      </span>
-                      <div className="font-extrabold text-xs mt-1.5 line-clamp-2">{v.title}</div>
-                      <div className="text-[10px] text-slate-500 mt-0.5">
-                        Kode: <strong className="font-mono">{v.code}</strong> • Min.{' '}
-                        {formatRupiah(v.min_purchase)}
-                      </div>
+                  <div className="space-y-1.5">
+                    <span className="inline-block text-[11px] font-bold px-2.5 py-0.5 rounded-md bg-emerald-700 text-white">
+                      {v.badge_text}
+                    </span>
+                    <div className="font-bold text-sm leading-snug line-clamp-2">{v.title}</div>
+                    <div className="text-xs text-[var(--text-secondary)] num-tabular">
+                      Kode: <strong className="font-mono text-[var(--text-primary)]">{v.code}</strong>
+                      <br />
+                      Min. belanja {formatRupiah(v.min_purchase)}
                     </div>
-                    <button
-                      onClick={() => claim(v.id)}
-                      disabled={pending || v.is_claimed || !v.quota}
-                      className={`w-full py-1.5 rounded-lg text-xs font-extrabold transition ${
-                        v.is_claimed
-                          ? 'bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300'
-                          : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'
-                      }`}
-                    >
-                      {v.is_used
-                        ? 'Sudah dipakai'
-                        : !v.quota
-                          ? 'Habis'
-                          : v.is_claimed
-                            ? '✓ Sudah Diklaim'
-                            : 'Klaim Voucher'}
-                    </button>
                   </div>
-                ))}
-              </div>
-            </section>
+                  <button
+                    type="button"
+                    onClick={() => void claim(v.id)}
+                    disabled={pending || v.is_claimed || !v.quota}
+                    className={`w-full min-h-[44px] rounded-xl text-xs font-bold transition-colors ${
+                      v.is_claimed
+                        ? 'bg-[var(--brand-soft)] text-[var(--brand-strong)]'
+                        : 'bg-emerald-700 hover:bg-emerald-800 text-white disabled:opacity-50'
+                    }`}
+                  >
+                    {v.is_used
+                      ? 'Sudah dipakai'
+                      : !v.quota
+                      ? 'Kuota habis'
+                      : v.is_claimed
+                      ? 'Sudah diklaim'
+                      : 'Klaim voucher'}
+                  </button>
+                </div>
+              ))}
+            </div>
           )}
-        </div>
-        {/* SECTION 7: JELAJAH GEOGRAFIS & BUDAYA 38 PROVINSI (MULTI-LEVEL EXPLORER - PILAR 4) */}
-        <section
-          id="wilayah"
-          className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-4"
-        >
+        </section>
+
+        {/* Regional Explorer */}
+        <section id="wilayah" className="surface-card rounded-2xl p-5 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="font-black text-lg flex items-center gap-2">
-                <Map className="w-5 h-5 text-emerald-600" />
-                <span>Jelajahi daerah asal</span>
+              <h2 className="text-lg sm:text-xl font-bold flex items-center gap-2">
+                <Map size={20} aria-hidden="true" className="text-[var(--brand-strong)]" />
+                <span>Jelajah Daerah Asal Nusantara</span>
               </h2>
-              <p className="text-xs text-slate-500">
-                Pilih pulau, provinsi, lalu kabupaten atau kota.
+              <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
+                Saring produk berdasarkan 6 kepulauan, 20 provinsi contoh, hingga kabupaten dan kategori budaya.
               </p>
             </div>
             {(selectedIsland ||
@@ -467,36 +537,43 @@ export default function HomePage() {
               selectedCulture ||
               quickMode !== 'all') && (
               <button
+                type="button"
                 onClick={resetAllFilters}
-                className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300 text-xs font-bold"
+                className="inline-flex min-h-[44px] items-center gap-1.5 px-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 text-xs font-bold border border-red-700/20"
               >
-                <RotateCcw className="w-3.5 h-3.5" /> Reset Filter
+                <RotateCcw size={14} aria-hidden="true" /> Reset filter
               </button>
             )}
           </div>
 
           <button
-            className="text-sm font-semibold text-emerald-700 dark:text-emerald-300"
+            type="button"
+            className="inline-flex min-h-[44px] items-center gap-1.5 text-sm font-bold text-[var(--brand-strong)] hover:underline"
             onClick={scrollToCatalog}
           >
-            Lihat {filteredProducts.length} produk →
+            <span>Lihat {filteredProducts.length} produk sesuai pilihan</span>
+            <ArrowRight size={15} aria-hidden="true" />
           </button>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2">
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2.5">
             <button
+              type="button"
               onClick={() => {
                 setSelectedIsland('');
                 setSelectedProvince('');
                 setSelectedKabupaten('');
               }}
-              className={`p-3 rounded-2xl border text-left transition ${
+              className={`min-h-[80px] p-3 rounded-xl border text-left transition-colors ${
                 selectedIsland === ''
-                  ? 'bg-emerald-600 text-white border-emerald-600 shadow'
-                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-emerald-500'
+                  ? 'bg-emerald-700 text-white border-emerald-700'
+                  : 'bg-[var(--bg-subtle)] border-[var(--border-subtle)] hover:border-emerald-700'
               }`}
             >
-              <div className="text-xl">🇮🇩</div>
-              <div className="font-extrabold text-xs mt-1">Seluruh Nusantara</div>
-              <div className="text-[10px] opacity-80">Semua wilayah</div>
+              <div className="font-mono text-xs font-bold uppercase tracking-wide opacity-85">
+                IDN
+              </div>
+              <div className="font-bold text-xs mt-1">Seluruh Nusantara</div>
+              <div className="text-[11px] opacity-85">Semua wilayah</div>
             </button>
 
             {ISLAND_REGIONS.map((isl) => {
@@ -504,46 +581,49 @@ export default function HomePage() {
               return (
                 <button
                   key={isl.id}
+                  type="button"
                   onClick={() => {
                     setSelectedIsland(isl.id);
                     setSelectedProvince('');
                     setSelectedKabupaten('');
                   }}
-                  className={`p-3 rounded-2xl border text-left transition ${
+                  className={`min-h-[80px] p-3 rounded-xl border text-left transition-colors ${
                     active
-                      ? 'bg-emerald-600 text-white border-emerald-600 shadow'
-                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-emerald-500'
+                      ? 'bg-emerald-700 text-white border-emerald-700'
+                      : 'bg-[var(--bg-subtle)] border-[var(--border-subtle)] hover:border-emerald-700'
                   }`}
                 >
-                  <div className="text-xl">{isl.emoji}</div>
-                  <div className="font-extrabold text-xs mt-1">{isl.shortLabel}</div>
-                  <div className="text-[10px] opacity-80 line-clamp-1">
-                    {isl.provinces.length} Provinsi Sentra
+                  <div className="font-mono text-xs font-bold uppercase tracking-wide opacity-85">
+                    {isl.code}
+                  </div>
+                  <div className="font-bold text-xs mt-1">{isl.shortLabel}</div>
+                  <div className="text-[11px] opacity-85 line-clamp-1">
+                    {isl.provinces.length} provinsi
                   </div>
                 </button>
               );
             })}
           </div>
 
-          {/* Dynamic Province Drill-down */}
           {activeIslandMeta && (
-            <div className="p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2.5">
-              <div className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
-                {activeIslandMeta.emoji} {activeIslandMeta.label}: {activeIslandMeta.tagline}
+            <div className="p-4 rounded-xl bg-[var(--brand-soft)] border border-emerald-700/25 space-y-3">
+              <div className="text-xs sm:text-sm font-bold text-[var(--brand-strong)]">
+                {activeIslandMeta.label}: {activeIslandMeta.tagline}
               </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-bold text-slate-500 mr-1">Pilih Provinsi:</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold text-[var(--text-secondary)]">Provinsi:</span>
                 {activeIslandMeta.provinces.map((prov) => (
                   <button
                     key={prov.name}
+                    type="button"
                     onClick={() => {
                       setSelectedProvince(selectedProvince === prov.name ? '' : prov.name);
                       setSelectedKabupaten('');
                     }}
-                    className={`px-3 py-1 rounded-full text-xs font-bold transition ${
+                    className={`min-h-[44px] px-3.5 rounded-xl text-xs font-bold border transition-colors ${
                       selectedProvince === prov.name
-                        ? 'bg-emerald-700 text-white'
-                        : 'bg-white dark:bg-slate-800 border hover:border-emerald-500'
+                        ? 'bg-emerald-700 text-white border-emerald-700'
+                        : 'bg-[var(--surface-card)] border-[var(--border-subtle)] hover:border-emerald-700'
                     }`}
                   >
                     {prov.name}
@@ -552,21 +632,23 @@ export default function HomePage() {
               </div>
 
               {activeProvinceMeta && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                  <span className="text-[11px] font-bold text-slate-500 mr-1">
-                    Pilih Kabupaten / Kota:
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <span className="text-xs font-bold text-[var(--text-secondary)]">
+                    Kabupaten / Kota:
                   </span>
                   {activeProvinceMeta.kabupatens.map((kab) => (
                     <button
                       key={kab}
+                      type="button"
                       onClick={() => setSelectedKabupaten(selectedKabupaten === kab ? '' : kab)}
-                      className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition ${
+                      className={`inline-flex min-h-[44px] items-center gap-1.5 px-3.5 rounded-xl text-xs font-bold border transition-colors ${
                         selectedKabupaten === kab
-                          ? 'bg-amber-500 text-slate-950'
-                          : 'bg-white dark:bg-slate-800 border hover:border-amber-500'
+                          ? 'bg-[#b45309] text-white border-[#b45309]'
+                          : 'bg-[var(--surface-card)] border-[var(--border-subtle)] hover:border-[#b45309]'
                       }`}
                     >
-                      📍 {kab}
+                      <MapPin size={13} aria-hidden="true" />
+                      <span>{kab}</span>
                     </button>
                   ))}
                 </div>
@@ -574,86 +656,88 @@ export default function HomePage() {
             </div>
           )}
 
-          {/* Cultural Identity Tags */}
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pt-1">
             {CULTURAL_CATEGORIES.map((cat) => {
               const active = selectedCulture === cat.id;
               return (
                 <button
                   key={cat.id}
+                  type="button"
                   onClick={() => setSelectedCulture(active ? '' : cat.id)}
-                  className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold shrink-0 border transition ${
+                  className={`min-h-[44px] px-3.5 rounded-xl text-xs font-bold shrink-0 border transition-colors ${
                     active
-                      ? 'bg-amber-500 text-slate-950 border-amber-500 shadow-sm'
-                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-amber-400'
+                      ? 'bg-[#b45309] text-white border-[#b45309]'
+                      : 'bg-[var(--bg-subtle)] border-[var(--border-subtle)] hover:border-[#b45309]'
                   }`}
                 >
-                  <span>{cat.emoji}</span>
-                  <span>{cat.label}</span>
+                  {cat.label}
                 </button>
               );
             })}
           </div>
         </section>
 
-        {/* SECTION 9: NUSAJASTIP PELANCONG KULINER SEGAR STRIP */}
+        {/* NusaJastip Strip */}
         {jastipTrips.length > 0 && (
-          <section className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          <section className="surface-card rounded-2xl p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="font-black text-base sm:text-lg flex items-center gap-2">
-                  <Plane className="w-5 h-5 text-indigo-600" />
-                  <span>
-                    NusaJastip Pelancong — Titip Kuliner Basah & Oleh-Oleh Segar Antarkota
-                  </span>
+                <h2 className="text-lg sm:text-xl font-bold flex items-center gap-2">
+                  <Plane size={20} aria-hidden="true" className="text-[var(--brand-strong)]" />
+                  <span>NusaJastip Pelancong: Titip Kuliner Segar Antarkota</span>
                 </h2>
-                <p className="text-xs text-slate-500">
-                  Makanan basah yang tidak tahan ekspedisi biasa kini bisa dititipkan ke wisatawan
-                  terverifikasi dengan Escrow NusaPay!
+                <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
+                  Titipkan kuliner basah daerah kepada pelancong yang pulang ke kota Anda dengan dana rekening bersama NusaPay.
                 </p>
               </div>
               <Link
                 prefetch={false}
                 href="/jastip"
-                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold"
+                className="inline-flex min-h-[44px] items-center gap-1.5 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold"
               >
-                Buka Portal NusaJastip →
+                <span>Buka Portal NusaJastip</span>
+                <ArrowRight size={15} aria-hidden="true" />
               </Link>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               {jastipTrips.map((trip) => (
                 <div
                   key={trip.id}
-                  className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex flex-col justify-between gap-3"
+                  className="p-4 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] flex flex-col justify-between gap-3"
                 >
                   <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-extrabold text-indigo-700 dark:text-indigo-300">
-                        {trip.avatar_emoji} {trip.origin_city} → {trip.destination_city}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[var(--brand-strong)]">
+                        {trip.origin_city} ke {trip.destination_city}
                       </span>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                      <span className="text-xs font-bold px-2.5 py-0.5 rounded-md bg-[var(--brand-soft)] text-[var(--brand-strong)] num-tabular">
                         Sisa {trip.remaining_kg} kg
                       </span>
                     </div>
-                    <div className="text-xs font-bold">
-                      {trip.traveler_name} (⭐ {trip.traveler_rating})
+                    <div className="text-xs font-bold flex items-center gap-1.5">
+                      <span>{trip.traveler_name}</span>
+                      <span className="inline-flex items-center gap-0.5 text-[var(--text-secondary)] num-tabular">
+                        <Star size={12} aria-hidden="true" className="fill-amber-500 text-amber-500" />
+                        {formatRating(trip.traveler_rating)}
+                      </span>
                     </div>
-                    <div className="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2">
-                      🍱 <strong>Bisa Titip:</strong> {trip.specialty_items}
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      🕒 Berangkat: {trip.departure_date}
+                    <p className="text-xs text-[var(--text-secondary)] line-clamp-2">
+                      <strong>Rekomendasi:</strong> {trip.specialty_items}
+                    </p>
+                    <div className="text-xs text-[var(--text-secondary)] flex items-center gap-1">
+                      <Clock size={13} aria-hidden="true" />
+                      <span>Berangkat: {trip.departure_date}</span>
                     </div>
                   </div>
-                  <div className="flex items-center justify-between pt-2 border-t dark:border-slate-700">
-                    <span className="text-xs font-black text-emerald-700 dark:text-emerald-400">
-                      Jasa {formatRupiah(trip.fee_per_kg)}/kg
+                  <div className="flex items-center justify-between pt-2.5 border-t border-[var(--border-subtle)]">
+                    <span className="text-sm font-extrabold text-[var(--brand-strong)] num-tabular">
+                      {formatRupiah(trip.fee_per_kg)} / kg
                     </span>
                     <Link
                       prefetch={false}
                       href="/jastip"
-                      className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold"
+                      className="inline-flex min-h-[44px] items-center px-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold"
                     >
                       Titip Sekarang
                     </Link>
@@ -664,67 +748,77 @@ export default function HomePage() {
           </section>
         )}
 
-        {/* SECTION 10: TOKO KEBANGGAAN DAERAH TERVERIFIKASI DINAS / BUMDES */}
+        {/* Regional Stores Directory */}
         {stores.length > 0 && (
-          <section className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="font-black text-base sm:text-lg flex items-center gap-2">
-                <Store className="w-5 h-5 text-emerald-600" />
-                <span>Sentra UMKM, Koperasi & BUMDes Resmi Terverifikasi</span>
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-lg sm:text-xl font-bold flex items-center gap-2">
+                <Store size={20} aria-hidden="true" className="text-[var(--brand-strong)]" />
+                <span>Sentra UMKM, Koperasi & BUMDes Daerah</span>
               </h2>
               {selectedStoreId && (
                 <button
+                  type="button"
                   onClick={() => setSelectedStoreId(null)}
-                  className="text-xs font-bold text-rose-600 underline"
+                  className="min-h-[44px] px-3 text-xs font-bold text-red-700 dark:text-red-300 underline"
                 >
                   Tampilkan Semua Toko
                 </button>
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
               {stores.slice(0, 8).map((s) => (
                 <div
                   key={s.id}
-                  className={`p-3.5 rounded-2xl border bg-white dark:bg-slate-900 flex flex-col justify-between gap-2.5 transition ${
-                    selectedStoreId === s.id
-                      ? 'border-emerald-600 ring-2 ring-emerald-500/30'
-                      : 'border-slate-200 dark:border-slate-800'
+                  className={`surface-card p-4 rounded-2xl flex flex-col justify-between gap-3 transition-colors ${
+                    selectedStoreId === s.id ? 'border-emerald-700 ring-2 ring-emerald-700/20' : ''
                   }`}
                 >
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-2xl">{s.avatar_emoji}</span>
-                      <span className="text-[10px] font-black px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300">
-                        {s.badge.replace('_', ' ')} • ⭐ {s.rating}
+                      <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-0.5 rounded-md bg-[var(--brand-soft)] text-[var(--brand-strong)]">
+                        {formatStoreBadge(s.badge)}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--text-secondary)] num-tabular">
+                        <Star size={13} aria-hidden="true" className="fill-amber-500 text-amber-500" />
+                        {formatRating(s.rating)}
                       </span>
                     </div>
-                    <div className="font-extrabold text-xs line-clamp-1">{s.name}</div>
-                    <div className="text-[11px] text-slate-500">
-                      📍 {s.kabupaten}, {s.province}
+                    <div className="font-bold text-sm line-clamp-1">{s.name}</div>
+                    <div className="text-xs text-[var(--text-secondary)] flex items-center gap-1">
+                      <MapPin size={13} aria-hidden="true" className="shrink-0" />
+                      <span className="truncate">
+                        {s.kabupaten}, {s.province}
+                      </span>
                     </div>
                     {s.cert_number && (
-                      <div className="text-[10px] text-emerald-700 dark:text-emerald-400 font-semibold truncate">
-                        🏅 Sertifikat: {s.cert_number}
+                      <div className="text-xs text-[var(--brand-strong)] font-semibold flex items-center gap-1 truncate">
+                        <BadgeCheck size={14} aria-hidden="true" className="shrink-0" />
+                        <span className="truncate font-mono">{s.cert_number}</span>
                       </div>
                     )}
                   </div>
 
-                  <div className="flex gap-1.5">
+                  <div className="flex gap-2">
                     <button
+                      type="button"
                       onClick={() => {
                         setSelectedStoreId(selectedStoreId === s.id ? null : s.id);
                         scrollToCatalog();
                       }}
-                      className="flex-1 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/70 hover:bg-emerald-100 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold"
+                      className="flex-1 min-h-[44px] px-3 rounded-xl bg-[var(--brand-soft)] hover:bg-emerald-700 hover:text-white text-[var(--brand-strong)] text-xs font-bold transition-colors"
                     >
-                      {selectedStoreId === s.id ? '✓ Dipilih' : 'Lihat Produk'}
+                      {selectedStoreId === s.id ? 'Dipilih' : 'Lihat Produk'}
                     </button>
                     <button
+                      type="button"
+                      aria-label={`Chat dengan ${s.name}`}
                       onClick={() => openStoreChat(s.id, s.name)}
-                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-[11px] font-bold flex items-center gap-1"
+                      className="min-h-[44px] px-3 rounded-xl border border-[var(--border-subtle)] hover:border-emerald-700 text-xs font-bold inline-flex items-center gap-1.5"
                     >
-                      <MessageCircle className="w-3 h-3 text-emerald-600" /> Chat
+                      <MessageCircle size={14} aria-hidden="true" />
+                      <span>Chat</span>
                     </button>
                   </div>
                 </div>
