@@ -83,8 +83,8 @@ export function calculateSmartShippingOptions(params: {
   const isCargoRecommended = chargeableWeightKg >= 5;
   const cargoReason = isCargoRecommended
     ? volumetric > actual
-      ? `Dimensi produk besar (Berat Volumetrik ${chargeableWeightKg} kg > Berat Aktual ${(actual / 1000).toFixed(1)} kg). Sistem menyarankan Ekspedisi Kargo agar hemat hingga 62%!`
-      : `Total muatan pesanan mencapai ${chargeableWeightKg} kg (>= 5 kg). Ekspedisi Kargo / Trucking otomatis diprioritaskan!`
+      ? `Dimensi produk besar (berat volumetrik ${chargeableWeightKg} kg melebihi berat aktual ${(actual / 1000).toFixed(1)} kg). Layanan kargo disarankan agar tarif lebih hemat.`
+      : `Total muatan pesanan mencapai ${chargeableWeightKg} kg (5 kg atau lebih). Layanan kargo diprioritaskan.`
     : undefined;
 
   const options: ShippingOption[] = [];
@@ -116,7 +116,7 @@ export function calculateSmartShippingOptions(params: {
     id: 'hub_bumdes_konsolidasi',
     category: 'Hub_Konsolidasi',
     name: `Titik Kumpul Kolektif (${hubName})`,
-    badge: 'HEMAT ONGKIR 40%',
+    badge: 'KONSOLIDASI HUB',
     cost: hubCost,
     originalCost: regularNationalCost,
     eta: isSameIsland ? '2 - 4 Hari (Kloter Hub)' : '4 - 6 Hari (Konsolidasi Hub)',
@@ -148,11 +148,11 @@ export function calculateSmartShippingOptions(params: {
   options.push({
     id: 'pos_pelosok_nusantara',
     category: 'Nasional',
-    name: 'Pos Indonesia — Jaringan Pelosok Nusantara',
-    badge: 'JANGKAU 38 PROVINSI',
+    name: 'Pos Indonesia (Jaringan Pelosok Nusantara)',
+    badge: 'JANGKAU PELOSOK',
     cost: Math.round((regularNationalCost * 0.9) / 500) * 500,
     eta: isSameIsland ? '2 - 3 Hari' : '3 - 5 Hari',
-    description: 'Menjangkau seluruh kode pos desa dan pulau terluar Indonesia.',
+    description: 'Menjangkau kode pos desa dan pulau terluar Indonesia.',
   });
 
   options.push({

@@ -1,9 +1,17 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { MessageCircle, Scale, Send, X, Trash2 } from 'lucide-react';
+import { MessageCircle, Scale, Send, Trash2, Star, Package } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
-import { formatRating, formatRupiah } from '@/lib/format';
+import { ModalDialog } from '@/components/ModalDialog';
+import { formatRating, formatRupiah, formatStoreBadge } from '@/lib/format';
+
+interface ChatMessage {
+  id: number;
+  sender_role: string;
+  sender_name: string;
+  message: string;
+}
 
 export function FloatingWidgets() {
   const {
@@ -18,114 +26,149 @@ export function FloatingWidgets() {
   } = useApp();
 
   const [showCompareModal, setShowCompareModal] = useState(false);
-  const [messages, setMessages] = useState<any[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [chatLoading, setChatLoading] = useState(false);
+  const [chatError, setChatError] = useState('');
   const [chatInput, setChatInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [addingId, setAddingId] = useState<number | null>(null);
 
   useEffect(() => {
     if (!activeChatStore) return;
     const controller = new AbortController();
     setMessages([]);
-    fetch(`/api/chat?store_id=${activeChatStore.id}`, { signal: controller.signal })
-      .then((r) => r.json())
+    setChatLoading(true);
+    setChatError('');
+    fetch(`/api/chat?store_id=${activeChatStore.id}`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+      .then(async (r) => {
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || 'Masuk terlebih dahulu untuk memulai chat toko.');
+        return d;
+      })
       .then((d) => setMessages(d.messages || []))
-      .catch(() => { if (!controller.signal.aborted) showToast('Gagal memuat pesan.', 'error'); });
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setChatError(err instanceof Error ? err.message : 'Gagal memuat riwayat chat.');
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setChatLoading(false);
+      });
     return () => controller.abort();
-  }, [activeChatStore, showToast]);
+  }, [activeChatStore]);
 
   const sendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeChatStore || !chatInput.trim()) return;
+    if (!activeChatStore || !chatInput.trim() || sending) return;
     setSending(true);
+    setChatError('');
     try {
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ store_id: activeChatStore.id, message: chatInput }),
       });
-      if (res.ok) {
-        setChatInput('');
-        const updated = await fetch(`/api/chat?store_id=${activeChatStore.id}`).then((r) =>
-          r.json()
-        );
-        setMessages(updated.messages || []);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setChatError(data.error || 'Pesan gagal dikirim.');
+        showToast(data.error || 'Pesan gagal dikirim.', 'error');
+        return;
       }
-      if (!res.ok) showToast((await res.json()).error, 'error');
-    } catch { showToast('Pesan gagal dikirim.', 'error'); }
-    finally { setSending(false); }
+      setChatInput('');
+      const updated = await fetch(`/api/chat?store_id=${activeChatStore.id}`, {
+        cache: 'no-store',
+      }).then((r) => r.json());
+      setMessages(updated.messages || []);
+    } catch {
+      showToast('Pesan gagal dikirim. Periksa koneksi Anda.', 'error');
+    } finally {
+      setSending(false);
+    }
   };
 
   return (
     <>
-      {/* Floating Bottom-Right Buttons */}
-      <div className="fixed bottom-5 right-5 z-40 flex flex-col items-end gap-2.5">
+      {/* Floating Bottom-Right Action Controls */}
+      <div className="fixed bottom-4 right-4 z-30 flex flex-col items-end gap-2">
         {compareList.length > 0 && (
           <button
+            type="button"
             onClick={() => setShowCompareModal(true)}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-full bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-xs shadow-xl transition"
+            className="inline-flex min-h-[44px] items-center gap-2 px-4 py-2.5 rounded-full bg-amber-300 hover:bg-amber-400 text-slate-950 font-bold text-xs shadow-lg border border-amber-700/30 transition-colors"
           >
-            <Scale className="w-4 h-4" />
-            <span>Bandingkan Produk ({compareList.length}/3)</span>
+            <Scale size={16} aria-hidden="true" />
+            <span>Bandingkan ({compareList.length}/3)</span>
           </button>
         )}
 
         <button
+          type="button"
+          aria-label="Buka chat toko UMKM"
           onClick={() =>
             activeChatStore
               ? closeStoreChat()
               : openStoreChat(1, 'Koperasi Petani Kopi & Rempah Gayo')
           }
-          className="flex items-center gap-2 p-3.5 rounded-full bg-[#007458] hover:bg-emerald-700 text-white font-extrabold text-xs shadow-xl transition"
+          className="grid h-12 w-12 place-items-center rounded-full bg-emerald-700 hover:bg-emerald-800 text-white shadow-lg transition-colors"
         >
-          <MessageCircle className="w-6 h-6" />
-          <span className="sr-only">Chat langsung UMKM</span>
+          <MessageCircle size={22} aria-hidden="true" />
         </button>
       </div>
 
-      {/* Live Store Chat Drawer */}
-      {activeChatStore && (
-        <div className="fixed bottom-20 right-3 z-50 w-[min(24rem,92vw)] bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[460px]">
-          <div className="bg-emerald-700 text-white px-4 py-3 flex items-center justify-between">
-            <div>
-              <div className="text-xs font-extrabold">{activeChatStore.name}</div>
-              <div className="text-[10px] text-emerald-200">
-                Terhubung ke Dashboard & WhatsApp Penjual
-              </div>
-            </div>
-            <button aria-label="Tutup chat" onClick={closeStoreChat} className="text-emerald-100 hover:text-white">
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+      {/* Accessible Store Chat Modal */}
+      <ModalDialog
+        open={Boolean(activeChatStore)}
+        title={activeChatStore ? `Chat: ${activeChatStore.name}` : 'Chat Toko'}
+        onClose={closeStoreChat}
+        busy={sending}
+        maxWidthClass="max-w-lg"
+      >
+        <div className="space-y-3">
+          <p className="text-xs text-[var(--text-secondary)]">
+            Balasan pada prototipe ini menggunakan respons otomatis simulasi.
+          </p>
 
-          <div className="flex-1 p-3 overflow-y-auto space-y-2 text-xs bg-slate-50 dark:bg-slate-950 min-h-[230px]">
-            {messages.length === 0 && (
-              <div className="text-center text-slate-400 py-6">
-                Tanyakan stok grosir, jadwal PO panen, sertifikat asli daerah, atau pengiriman Hub BUMDes!
-              </div>
+          <div className="p-3 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] min-h-[220px] max-h-[300px] overflow-y-auto space-y-2.5 text-xs">
+            {chatLoading ? (
+              <p role="status" className="text-center py-8 text-[var(--text-secondary)]">
+                Memuat percakapan...
+              </p>
+            ) : chatError ? (
+              <p role="alert" className="text-center py-6 font-semibold text-red-700 dark:text-red-300">
+                {chatError}
+              </p>
+            ) : messages.length === 0 ? (
+              <p className="text-center py-8 text-[var(--text-secondary)]">
+                Belum ada pesan. Tanyakan stok grosir, jadwal pre-order panen, atau pengiriman Hub BUMDes.
+              </p>
+            ) : (
+              messages.map((m) => (
+                <div
+                  key={m.id}
+                  className={`p-3 rounded-xl max-w-[85%] ${
+                    m.sender_role === 'buyer'
+                      ? 'ml-auto bg-emerald-700 text-white'
+                      : 'mr-auto bg-[var(--surface-card)] border border-[var(--border-subtle)] text-[var(--text-primary)]'
+                  }`}
+                >
+                  <div className="text-[11px] opacity-85 font-bold mb-0.5">{m.sender_name}</div>
+                  <div>{m.message}</div>
+                </div>
+              ))
             )}
-            {messages.map((m) => (
-              <div
-                key={m.id}
-                className={`p-2.5 rounded-xl max-w-[85%] ${
-                  m.sender_role === 'buyer'
-                    ? 'ml-auto bg-emerald-600 text-white'
-                    : 'mr-auto bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700'
-                }`}
-              >
-                <div className="text-[10px] opacity-75 font-bold mb-0.5">{m.sender_name}</div>
-                <div>{m.message}</div>
-              </div>
-            ))}
           </div>
 
-          <div className="px-2.5 py-1.5 bg-slate-100 dark:bg-slate-900 flex gap-1 overflow-x-auto no-scrollbar text-[10px]">
-            {['Bisa harga grosir warung?', 'Ongkir Hub BUMDes?', 'Ada sertifikat asli daerah?'].map(
+          <div className="flex flex-wrap gap-1.5 text-xs">
+            {['Bisa harga grosir warung?', 'Ongkir Hub BUMDes?', 'Info sertifikat daerah?'].map(
               (q) => (
                 <button
                   key={q}
                   type="button"
                   onClick={() => setChatInput(q)}
-                  className="px-2 py-1 rounded-full bg-white dark:bg-slate-800 border shrink-0 hover:border-emerald-500"
+                  className="min-h-[36px] px-3 py-1 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)] hover:border-emerald-700 font-medium"
                 >
                   {q}
                 </button>
@@ -133,97 +176,147 @@ export function FloatingWidgets() {
             )}
           </div>
 
-          <form onSubmit={sendMessage} className="p-2.5 border-t dark:border-slate-800 flex gap-2">
+          <form onSubmit={sendMessage} className="flex gap-2">
+            <label htmlFor="store-chat-input" className="sr-only">
+              Ketik pesan untuk toko
+            </label>
             <input
+              id="store-chat-input"
               type="text"
               value={chatInput}
               onChange={(e) => setChatInput(e.target.value)}
               placeholder="Ketik pesan ke penjual..."
-              className="flex-1 px-3 py-2 text-xs rounded-xl border dark:bg-slate-800 dark:border-slate-700"
+              className="flex-1 min-h-[44px] px-3.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-primary)] text-sm"
             />
             <button
               type="submit"
-              disabled={sending}
-              className="px-3 py-2 rounded-xl bg-emerald-600 text-white hover:bg-emerald-700"
+              disabled={sending || !chatInput.trim()}
+              aria-label="Kirim pesan"
+              className="grid h-11 w-12 shrink-0 place-items-center rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white disabled:opacity-50"
             >
-              <Send className="w-4 h-4" />
+              <Send size={18} aria-hidden="true" />
             </button>
           </form>
         </div>
-      )}
+      </ModalDialog>
 
-      {/* Side-by-Side Product Comparison Modal */}
-      {showCompareModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-4xl w-full p-6 shadow-2xl border dark:border-slate-800 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="font-extrabold text-lg flex items-center gap-2">
-                <Scale className="w-5 h-5 text-amber-500" />
-                <span>Perbandingan Produk UMKM Daerah</span>
-              </h3>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => {
-                    clearCompare();
-                    setShowCompareModal(false);
-                  }}
-                  className="text-xs text-red-600 font-bold flex items-center gap-1"
-                >
-                  <Trash2 className="w-3.5 h-3.5" /> Kosongkan
-                </button>
-                <button onClick={() => setShowCompareModal(false)}>
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
+      {/* Accessible Side-by-Side Product Comparison Modal */}
+      <ModalDialog
+        open={showCompareModal}
+        title="Perbandingan Produk UMKM"
+        onClose={() => setShowCompareModal(false)}
+        maxWidthClass="max-w-4xl"
+      >
+        <div className="space-y-4">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="text-[var(--text-secondary)]">
+              Membandingkan {compareList.length} dari maksimal 3 produk
+            </span>
+            {compareList.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearCompare();
+                  setShowCompareModal(false);
+                }}
+                className="inline-flex min-h-[44px] items-center gap-1.5 px-3 rounded-xl text-red-700 dark:text-red-300 font-bold hover:bg-red-50 dark:hover:bg-red-950/40"
+              >
+                <Trash2 size={15} aria-hidden="true" />
+                <span>Kosongkan daftar</span>
+              </button>
+            )}
+          </div>
 
+          {compareList.length === 0 ? (
+            <p className="py-8 text-center text-sm text-[var(--text-secondary)]">
+              Belum ada produk yang dipilih untuk dibandingkan.
+            </p>
+          ) : (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
               {compareList.map((p) => (
                 <div
                   key={p.id}
-                  className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2 flex flex-col justify-between"
+                  className="p-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-primary)] space-y-3 flex flex-col justify-between"
                 >
                   <div className="space-y-2">
-                    <div className="text-3xl">{p.image_emoji}</div>
-                    <div className="font-extrabold text-sm line-clamp-2">{p.title}</div>
-                    <div className="text-emerald-600 font-black text-base">
+                    <div className="aspect-[1.4] rounded-xl overflow-hidden bg-[var(--bg-subtle)] grid place-items-center">
+                      {p.image_url ? (
+                        <img
+                          src={p.image_url}
+                          alt={p.title}
+                          width={320}
+                          height={228}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <Package size={28} aria-hidden="true" className="text-[var(--text-muted)]" />
+                      )}
+                    </div>
+                    <div className="font-bold text-sm line-clamp-2">{p.title}</div>
+                    <div className="text-[var(--brand-strong)] font-extrabold text-base num-tabular">
                       {formatRupiah(p.price)}
                     </div>
                     {p.lowest_wholesale_price && (
-                      <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 font-bold">
-                        Termurah Grosir: {formatRupiah(p.lowest_wholesale_price)} / pcs
+                      <div className="p-2 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-950 dark:text-amber-200 font-bold num-tabular">
+                        Grosir termurah: {formatRupiah(p.lowest_wholesale_price)} / pcs
                       </div>
                     )}
-                    <div className="space-y-1 pt-2 border-t dark:border-slate-800 text-slate-600 dark:text-slate-300">
+                    <dl className="space-y-1.5 pt-2 border-t border-[var(--border-subtle)] text-[var(--text-secondary)]">
                       <div>
-                        <strong>Asal Daerah:</strong> {p.kabupaten}, {p.province}
+                        <dt className="inline font-bold text-[var(--text-primary)]">Asal: </dt>
+                        <dd className="inline">
+                          {p.kabupaten}, {p.province}
+                        </dd>
                       </div>
                       <div>
-                        <strong>Toko:</strong> {p.store_name} ({p.store_badge})
+                        <dt className="inline font-bold text-[var(--text-primary)]">Toko: </dt>
+                        <dd className="inline">
+                          {p.store_name} ({formatStoreBadge(p.store_badge)})
+                        </dd>
                       </div>
                       <div>
-                        <strong>Sertifikasi:</strong> {p.cert_number || 'UMKM Lokal'}
+                        <dt className="inline font-bold text-[var(--text-primary)]">Sertifikasi: </dt>
+                        <dd className="inline">{p.cert_number || 'UMKM Lokal'}</dd>
                       </div>
                       <div>
-                        <strong>Berat / Status:</strong> {p.weight_gram}g •{' '}
-                        {p.is_preorder ? `PO (${p.harvest_date || p.preorder_days + ' hr'})` : 'Ready Stock'}
+                        <dt className="inline font-bold text-[var(--text-primary)]">Berat / Status: </dt>
+                        <dd className="inline">
+                          {p.weight_gram}g ·{' '}
+                          {p.is_preorder
+                            ? `Pre-order (${p.harvest_date || `${p.preorder_days} hari`})`
+                            : 'Stok tersedia'}
+                        </dd>
                       </div>
-                      <div>
-                        <strong>Rating:</strong> ⭐ {formatRating(p.rating)} ({p.sold_count} terjual)
+                      <div className="flex items-center gap-1">
+                        <dt className="font-bold text-[var(--text-primary)]">Penilaian:</dt>
+                        <dd className="inline-flex items-center gap-1 num-tabular">
+                          <Star size={13} aria-hidden="true" className="fill-amber-500 text-amber-500" />
+                          {formatRating(p.rating)} ({p.sold_count} terjual)
+                        </dd>
                       </div>
-                    </div>
+                    </dl>
                   </div>
 
-                  <div className="pt-3 flex gap-2">
+                  <div className="pt-2 flex gap-2">
                     <button
-                      onClick={() => addToCart(p.id, 1)}
-                      className="flex-1 py-2 rounded-lg bg-emerald-600 text-white font-bold"
+                      type="button"
+                      disabled={addingId === p.id}
+                      onClick={async () => {
+                        setAddingId(p.id);
+                        try {
+                          await addToCart(p.id, 1);
+                        } finally {
+                          setAddingId(null);
+                        }
+                      }}
+                      className="flex-1 min-h-[44px] py-2 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold disabled:opacity-60"
                     >
-                      + Keranjang
+                      {addingId === p.id ? 'Proses...' : 'Tambah Keranjang'}
                     </button>
                     <button
+                      type="button"
                       onClick={() => toggleCompare(p)}
-                      className="px-3 py-2 rounded-lg border text-slate-500"
+                      className="min-h-[44px] px-3 rounded-xl border border-[var(--border-subtle)] text-[var(--text-secondary)] font-semibold hover:bg-[var(--bg-subtle)]"
                     >
                       Hapus
                     </button>
@@ -231,9 +324,9 @@ export function FloatingWidgets() {
                 </div>
               ))}
             </div>
-          </div>
+          )}
         </div>
-      )}
+      </ModalDialog>
     </>
   );
 }
