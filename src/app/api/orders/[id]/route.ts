@@ -1,19 +1,14 @@
+import { demoMode } from '@/lib/auth';
+import { nextOrderStep, type OrderStep } from '@/lib/order-flow';
 import { authorize, failure, validBody } from '@/lib/access';
 import { NextResponse } from 'next/server';
 import { withTransaction } from '@/lib/db';
 
 export const runtime = 'nodejs';
 
-const STATUS_FLOW = [
-  'DIPROSES',
-  'DIKEMAS_UMKM',
-  'DIJEMPUT_KURIR',
-  'DALAM_PENGIRIMAN',
-  'TIBA_DI_TUJUAN',
-  'SELESAI',
-];
+class OrderError extends Error {}
 
-const STATUS_DESCRIPTIONS: Record<string, { title: string; desc: string }> = {
+const STATUS_DESCRIPTIONS: Record<Exclude<OrderStep, 'DIPROSES'>, { title: string; desc: string }> = {
   DIKEMAS_UMKM: {
     title: 'Dikemas oleh Pelaku UMKM / Petani',
     desc: 'Produk telah melewati cek mutu keaslian daerah dan siap diserahkan ke logistik.',
@@ -44,28 +39,37 @@ export async function PATCH(
   if (actor instanceof NextResponse) return actor;
   const { id } = await context.params;
   const orderId = Number(id);
+  if (!Number.isSafeInteger(orderId) || orderId < 1) return failure('Nomor pesanan tidak valid.');
   const userId = actor.userId;
   const body = await req.json().catch(() => null);
   if (!validBody(body)) return failure('Isi permintaan tidak valid.');
 
   try {
     const result = withTransaction((db) => {
-      const order = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId);
-      if (!order) throw new Error('Pesanan tidak ditemukan');
+      const order = db.prepare(
+        'SELECT o.*, s.owner_id FROM orders o JOIN stores s ON s.id = o.store_id WHERE o.id = ?'
+      ).get(orderId);
+      if (!order) throw new OrderError('Pesanan tidak ditemukan');
 
       const isBuyer = order.buyer_id === userId;
       const seller = actor.role === 'seller' && actor.storeId === order.store_id;
-      if (!isBuyer && !seller) throw new Error('Pesanan tidak ditemukan.');
+      const simulate = demoMode && actor.role === 'admin' && order.owner_id === null;
+      if (!isBuyer && !seller && !simulate) throw new OrderError('Pesanan tidak ditemukan.');
       if (body.action === 'advance_status') {
         if (order.payment_status === 'WAITING_AGENT_CASH') {
-          throw new Error('Pesanan ini menunggu setoran tunai di Loket Mitra Warung / BUMDes terlebih dahulu.');
+          throw new OrderError('Pesanan ini menunggu setoran tunai di Loket Mitra Warung / BUMDes terlebih dahulu.');
         }
 
-        const currentIdx = STATUS_FLOW.indexOf(order.order_status);
-        const nextStatus = body.target_status || STATUS_FLOW[currentIdx + 1];
-        if (currentIdx < 0 || !nextStatus || (nextStatus !== STATUS_FLOW[currentIdx + 1] && nextStatus !== 'SELESAI') ||
-            (nextStatus === 'SELESAI' && (!isBuyer || order.order_status === 'SELESAI'))) {
-          throw new Error('Perubahan status tidak diizinkan.');
+        const nextStatus = nextOrderStep(order.order_status);
+        const canAdvance = nextStatus === 'SELESAI'
+          ? isBuyer && !seller
+          : (seller || simulate) && !isBuyer;
+        if (!nextStatus || body.target_status !== nextStatus || !canAdvance) {
+          throw new OrderError('Periksa status terakhir pesanan dan hak akses akun.');
+        }
+        if (order.payment_status !== 'PAID' &&
+            !(order.payment_method === 'COD' && order.payment_status === 'COD_BAYAR_DI_TEMPAT')) {
+          throw new OrderError('Periksa pembayaran pesanan.');
         }
 
         const tracking =
@@ -79,36 +83,28 @@ export async function PATCH(
            WHERE id = ?`
         ).run(nextStatus, tracking, nextStatus, orderId);
 
-        const meta = STATUS_DESCRIPTIONS[nextStatus] || {
-          title: `Status Diperbarui: ${nextStatus}`,
-          desc: 'Status pengiriman diperbarui oleh sistem logistik NusaRaya.',
-        };
-
+        const meta = STATUS_DESCRIPTIONS[nextStatus];
         db.prepare(
           `INSERT INTO order_timelines (order_id, status_label, description) VALUES (?, ?, ?)`
         ).run(orderId, meta.title, meta.desc);
 
-        // If completed, release Escrow to Seller & give Buyer cashback coins!
-        if (nextStatus === 'SELESAI' && order.order_status !== 'SELESAI') {
-          const store = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(order.store_id);
-          if (store) {
-            db.prepare(
-              `UPDATE stores
-               SET total_sales_amount = total_sales_amount + ?,
-                   credit_score = MIN(850, credit_score + 4)
-               WHERE id = ?`
-            ).run(order.subtotal_amount, store.id);
+        if (nextStatus === 'SELESAI') {
+          db.prepare(
+            `UPDATE stores
+             SET total_sales_amount = total_sales_amount + ?,
+                 credit_score = MIN(850, credit_score + 4)
+             WHERE id = ?`
+          ).run(order.subtotal_amount, order.store_id);
 
-            db.prepare(
-              `INSERT INTO cashflow_ledger (store_id, entry_type, category, amount, note)
-               VALUES (?, 'IN', 'Pencairan Escrow Marketplace', ?, ?)`
-            ).run(store.id, order.subtotal_amount, `Dana pesanan ${order.order_code} cair 100%`);
+          db.prepare(
+            `INSERT INTO cashflow_ledger (store_id, entry_type, category, amount, note)
+             VALUES (?, 'IN', 'Pencairan Escrow Marketplace', ?, ?)`
+          ).run(order.store_id, order.subtotal_amount, `Dana pesanan ${order.order_code} cair 100%`);
 
-            if (store.owner_id) {
-              db.prepare(
-                `UPDATE users SET nusapay_balance = nusapay_balance + ? WHERE id = ?`
-              ).run(order.subtotal_amount, store.owner_id);
-            }
+          if (order.owner_id) {
+            db.prepare(
+              `UPDATE users SET nusapay_balance = nusapay_balance + ? WHERE id = ?`
+            ).run(order.subtotal_amount, order.owner_id);
           }
 
           const coinReward = Math.max(250, Math.round(order.grand_total * 0.01));
@@ -122,38 +118,39 @@ export async function PATCH(
       }
 
       if (body.action === 'submit_review') {
-        if (!isBuyer || order.order_status !== 'SELESAI' || order.is_reviewed) throw new Error('Pesanan tidak dapat diulas.');
-        if (!Number.isInteger(body.rating) || body.rating < 1 || body.rating > 5) throw new Error('Rating tidak valid.');
-        const rating = Math.min(5, Math.max(1, Number(body.rating || 5)));
-        const comment = (body.comment || 'Produk UMKM daerah sangat mantap & sesuai!').trim();
-        const buyer = db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId);
-        const items = db.prepare(`SELECT * FROM order_items WHERE order_id = ?`).all(orderId);
+        if (!isBuyer || seller || order.order_status !== 'SELESAI' || order.is_reviewed) throw new OrderError('Pesanan tidak dapat diulas.');
+        if (!Number.isInteger(body.rating) || body.rating < 1 || body.rating > 5) throw new OrderError('Rating tidak valid.');
+        const rating = body.rating;
+        const comment = (body.comment ?? '').trim();
+        if (comment.length > 1000) throw new OrderError('Komentar maksimal 1.000 karakter.');
+        const buyer = db.prepare('SELECT name, kabupaten FROM users WHERE id = ?').get(userId);
+        const items = db.prepare('SELECT DISTINCT product_id FROM order_items WHERE order_id = ?').all(orderId);
+        if (!items.length) throw new OrderError('Tidak ada produk untuk diulas.');
 
-        for (const it of items) {
-          db.prepare(
-            `INSERT INTO reviews (product_id, user_name, user_city, rating, comment)
-             VALUES (?, ?, ?, ?, ?)`
-          ).run(
-            it.product_id,
-            buyer?.name || 'Pembeli',
-            buyer?.kabupaten || 'Indonesia',
-            rating,
-            comment
-          );
-          db.prepare(`UPDATE products SET review_count = review_count + 1 WHERE id = ?`).run(
-            it.product_id
-          );
+        const insertReview = db.prepare(
+          `INSERT INTO reviews (product_id, user_name, user_city, rating, comment)
+           VALUES (?, ?, ?, ?, ?)`
+        );
+        const updateRating = db.prepare(
+          `UPDATE products SET rating = (rating * review_count + ?) / (review_count + 1),
+           review_count = review_count + 1 WHERE id = ?`
+        );
+        for (const item of items) {
+          insertReview.run(item.product_id, buyer.name, buyer.kabupaten, rating, comment);
+          updateRating.run(rating, item.product_id);
         }
 
         db.prepare(`UPDATE orders SET is_reviewed = 1 WHERE id = ?`).run(orderId);
         return { ok: true };
       }
 
-      throw new Error('Action tidak dikenali');
+      throw new OrderError('Action tidak dikenali');
     });
 
     return NextResponse.json(result);
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || 'Gagal update pesanan' }, { status: 400 });
+  } catch (err) {
+    if (err instanceof OrderError) return failure(err.message);
+    console.error('order_update_failed', { orderId });
+    return failure('Pesanan gagal diperbarui. Periksa status pesanan.', 500);
   }
 }

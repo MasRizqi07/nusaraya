@@ -1,3 +1,4 @@
+import { demoMode } from '@/lib/auth';
 import { authorize, failure, validBody } from '@/lib/access';
 import { randomInt, randomUUID } from 'node:crypto';
 import { allocateRupiah, calculateDiscount } from '@/lib/checkout';
@@ -14,6 +15,7 @@ interface OrderLine {
   cart_id: number;
   store_id: number;
   store_name: string;
+  store_owner_id: number | null;
   store_kabupaten: string;
   store_province: string;
   store_island: string;
@@ -45,10 +47,10 @@ export async function GET(req: Request) {
   if (scope === 'seller' && (actor.role !== 'seller' || !actor.storeId)) return failure('Akses ditolak.', 403);
   if (scope === 'admin' && actor.role !== 'admin') return failure('Akses ditolak.', 403);
   if (!['buyer', 'seller', 'admin'].includes(scope)) return failure('Lingkup tidak valid.');
+  const pageSize = 10;
+  let nextCursor: number | null = null;
   let orderRows: (Record<string, unknown> & { id: number })[] = [];
   if (scope === 'seller') {
-    const store =
-      db.prepare(`SELECT id FROM stores WHERE owner_id = ?`).get(userId);
     orderRows = db
       .prepare(
         `SELECT o.*, s.name as store_name, s.phone_wa as store_phone_wa, s.kabupaten as store_kabupaten,
@@ -59,7 +61,7 @@ export async function GET(req: Request) {
          WHERE o.store_id = ?
          ORDER BY o.id DESC`
       )
-      .all(store.id);
+      .all(actor.storeId);
   } else if (scope === 'admin') {
     orderRows = db
       .prepare(
@@ -72,6 +74,10 @@ export async function GET(req: Request) {
       )
       .all();
   } else {
+    const cursor = searchParams.get('before');
+    if (cursor !== null && (!/^[1-9]\d*$/.test(cursor) || !Number.isSafeInteger(Number(cursor)))) {
+      return failure('Batas halaman tidak valid.');
+    }
     orderRows = db
       .prepare(
         `SELECT o.*, s.name as store_name, s.phone_wa as store_phone_wa, s.kabupaten as store_kabupaten,
@@ -79,10 +85,14 @@ export async function GET(req: Request) {
          FROM orders o
          JOIN stores s ON s.id = o.store_id
          JOIN users u ON u.id = o.buyer_id
-         WHERE o.buyer_id = ?
-         ORDER BY o.id DESC`
+         WHERE o.buyer_id = ? AND o.id < ?
+         ORDER BY o.id DESC LIMIT ?`
       )
-      .all(userId);
+      .all(userId, cursor === null ? Number.MAX_SAFE_INTEGER : Number(cursor), pageSize + 1);
+    if (orderRows.length > pageSize) {
+      orderRows.pop();
+      nextCursor = orderRows[pageSize - 1].id;
+    }
   }
 
   const ids = JSON.stringify(orderRows.map(order => order.id));
@@ -102,7 +112,7 @@ export async function GET(req: Request) {
     ...order, items: items.get(order.id) ?? [], timelines: timelines.get(order.id) ?? [],
   }));
 
-  return NextResponse.json({ orders });
+  return NextResponse.json({ orders, nextCursor }, { headers: { 'Cache-Control': 'private, no-store' } });
 }
 
 export async function POST(req: Request) {
@@ -131,11 +141,11 @@ export async function POST(req: Request) {
         (body.shipping_address || '').trim() ||
         `${buyer.address} (${buyer.kabupaten}, ${buyer.province})`;
 
-      const cartRows = db
+      const cartRows: OrderLine[] = db
         .prepare(
           `SELECT c.id as cart_id, c.variant, c.qty,
                   p.*,
-                  s.id as store_id, s.name as store_name, s.kabupaten as store_kabupaten,
+                  s.id as store_id, s.owner_id as store_owner_id, s.name as store_name, s.kabupaten as store_kabupaten,
                   s.province as store_province, s.island as store_island,
                   s.hub_name as store_hub_name, s.phone_wa as store_phone_wa
            FROM cart_items c
@@ -152,6 +162,8 @@ export async function POST(req: Request) {
       // Group cart items by store
       const storeGroups = new Map<number, OrderLine[]>();
       for (const r of cartRows) {
+        if (!demoMode && (r.store_owner_id === null || r.store_owner_id <= 4)) throw new Error('Toko contoh hanya menerima pesanan dalam mode demo.');
+        if (r.store_owner_id === userId) throw new Error('Kamu tidak dapat membeli produk dari toko sendiri.');
         if (paymentMethod === 'COD' && !r.is_cod_supported) throw new Error('Produk ini tidak mendukung COD.');
         if (!Number.isSafeInteger(r.qty) || r.qty < 1) throw new Error('Jumlah produk tidak valid.');
         if (r.stock < r.qty) {

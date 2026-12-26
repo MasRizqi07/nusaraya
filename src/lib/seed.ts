@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { hashPassword } from './auth';
+import { hashPassword } from './password';
 
 export function seedNusaRayaDatabase(db: any) {
   const countRow = db.prepare('SELECT COUNT(*) as cnt FROM users').get();

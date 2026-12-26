@@ -18,7 +18,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
-import { formatRupiah } from '@/lib/format';
+import { formatRating, formatRupiah } from '@/lib/format';
 import { resolveUnitPrice } from '@/lib/pricing';
 
 export default function ProductDetailPage() {
@@ -185,7 +185,7 @@ export default function ProductDetailPage() {
                 {p.store_badge?.replace('_', ' ')}
               </span>
               <span className="flex items-center gap-1 font-bold">
-                <Star className="w-4 h-4 text-amber-400 fill-amber-400" /> {p.rating} (
+                <Star className="w-4 h-4 text-amber-400 fill-amber-400" /> {formatRating(p.rating)} (
                 {p.review_count} ulasan)
               </span>
               <span className="text-slate-400">•</span>

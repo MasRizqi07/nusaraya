@@ -341,6 +341,13 @@ function initSchema(db: any) {
       status TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE TABLE IF NOT EXISTS sessions (
+      token_digest TEXT PRIMARY KEY NOT NULL,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
+
     CREATE INDEX IF NOT EXISTS orders_buyer ON orders(buyer_id, id);
     CREATE INDEX IF NOT EXISTS orders_store ON orders(store_id, id);
     CREATE INDEX IF NOT EXISTS items_order ON order_items(order_id);

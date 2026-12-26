@@ -151,8 +151,8 @@ export async function POST(req: Request) {
         wholesale_tiers_json, stock, weight_gram, length_cm, width_cm, height_cm,
         is_flash_sale, is_preorder, preorder_days, harvest_date, preorder_quota,
         is_cod_supported, is_free_shipping, authenticity_claim, variants_json,
-        image_url, image_gradient, image_emoji, description, story_origin
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        image_url, image_gradient, image_emoji, description, story_origin, rating, review_count
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`
     )
     .run(
       store.id,

@@ -86,10 +86,46 @@ async function runTests(demo) {
       session = cookie.split(';')[0];
       const seller = await (await request('/api/pos')).json();
       assert.equal(seller.products.length, 0);
-      assert.equal((await send('/api/products', { title: 'Kopi Uji', price: 15000, stock: 2 })).status, 200);
+      const product = await send('/api/products', { title: 'Kopi Uji', price: 15000, stock: 2 });
+      assert.equal(product.status, 200);
+      const { productId } = await product.json();
+      const getProduct = async () => (await (await request('/api/products/' + productId)).json()).product;
+      assert.equal((await getProduct()).review_count, 0);
+      assert.equal((await send('/api/cart', { product_id: productId, qty: 1 })).status, 200);
+      assert.equal((await send('/api/orders', { payment_method: 'QRIS' })).status, 400, 'No self-purchase');
       assert.equal((await send('/api/auth', { action: 'logout' })).status, 200);
+      assert.equal((await request('/api/pos')).status, 401, 'Logout revokes the server session');
       session = '';
-      assert.equal((await send('/api/auth', { action: 'login', ...profile })).status, 200);
+      const login = await send('/api/auth', { action: 'login', ...profile });
+      assert.equal(login.status, 200);
+      session = login.headers.get('set-cookie').split(';')[0];
+      assert.equal((await request('/api/pos')).status, 200);
+      const sellerSession = session;
+      session = '';
+      const buyer = await send('/api/auth', {
+        action: 'register', name: 'Pembeli Uji', email: 'buyer@example.invalid', password: randomBytes(16).toString('hex'),
+      });
+      assert.equal(buyer.status, 200);
+      const buyerSession = buyer.headers.get('set-cookie').split(';')[0];
+      session = buyerSession;
+      assert.equal((await send('/api/cart', { product_id: productId, qty: 1 })).status, 200);
+      const purchase = await send('/api/orders', { payment_method: 'COD' });
+      assert.equal(purchase.status, 200);
+      const path = '/api/orders/' + (await purchase.json()).orders[0].orderId;
+      session = sellerSession;
+      for (const target_status of ['DIKEMAS_UMKM', 'DIJEMPUT_KURIR', 'DALAM_PENGIRIMAN', 'TIBA_DI_TUJUAN']) {
+        assert.equal((await send(path, { action: 'advance_status', target_status }, 'PATCH')).status, 200);
+      }
+      session = buyerSession;
+      assert.equal((await send(path, { action: 'advance_status', target_status: 'SELESAI' }, 'PATCH')).status, 200);
+      assert.equal((await send(path, { action: 'submit_review', rating: 3 }, 'PATCH')).status, 200);
+      assert.equal((await getProduct()).rating, 3);
+      assert.equal((await getProduct()).review_count, 1);
+      assert.equal((await send('/api/cart', { product_id: 1, qty: 1 })).status, 200);
+      assert.equal((await send('/api/orders', { payment_method: 'QRIS' })).status, 400, 'Demo store disabled');
+      console.log('✅ Independent buyer and seller, COD, first review, self-purchase rejection verified.');
+      assert.equal((await send('/api/orders/1', { action: 'advance_status', target_status: 'TIBA_DI_TUJUAN' }, 'PATCH')).status, 400);
+      console.log('✅ Revoked session rejected, new session accepted, unrelated order unchanged.');
       console.log('✅ Non-demo account registration, shop, login and cookie checks passed.');
       return;
     }
@@ -219,6 +255,7 @@ async function runTests(demo) {
     const addedItem = cartCheck.storeGroups[0].items[0];
     assert.equal(addedItem.is_wholesale, true, 'Buying 6 pcs of Kopi Gayo must activate Wholesale Tier price');
 
+    assert.equal((await send('/api/cart', { product_id: 1, qty: 1, variant: 'Giling Halus (Tubruk)' })).status, 200);
     const orderRes = await (
       await request(`/api/orders`, {
         method: 'POST',
@@ -235,6 +272,11 @@ async function runTests(demo) {
     const cashCode = orderRes.orders[0].cashAgentCode;
     const createdOrderId = orderRes.orders[0].orderId;
 
+    const patch = (data, id = createdOrderId) => send('/api/orders/' + id, data, 'PATCH');
+    const advance = (target_status, id) => patch({ action: 'advance_status', target_status }, id);
+    const review = (rating, comment) => patch({ action: 'submit_review', rating, comment });
+    await useRole('seller');
+    assert.equal((await advance('DIKEMAS_UMKM')).status, 400, 'Wait for cash settlement');
     assert.match(cashCode, /^\d{8}$/);
     await useRole('mitra');
     // Settle Cash-In at Mitra Warung!
@@ -309,21 +351,51 @@ async function runTests(demo) {
     assert.ok(certRes.ok, 'Admin Dinas certification must succeed');
     console.log('✅ [9/10] Pillar 4B — Dinas Koperasi/UMKM "Asli Daerah" Certification verified');
 
+    assert.equal((await advance('DIKEMAS_UMKM')).status, 400, 'Admin cannot ship a managed order');
     await useRole('buyer');
-    // 10. Order Completion & Escrow Payout to Seller
-    const completeRes = await (
-      await request(`/api/orders/${createdOrderId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'advance_status', target_status: 'SELESAI' }),
-      })
-    ).json();
-    assert.equal(completeRes.nextStatus, 'SELESAI', 'Order must advance to SELESAI and release Escrow');
     const balance = async () => (await (await request('/api/auth')).json()).user;
+    const history = async (query = '') => (await request('/api/orders' + query)).json();
+    const order = (await history()).orders.find(o => o.id === createdOrderId);
+    assert.equal(order.items.length, 2);
+    assert.equal((await advance('SELESAI')).status, 400);
+    assert.equal((await advance('DIKEMAS_UMKM')).status, 400);
+    assert.equal((await review(5)).status, 400);
+    assert.equal((await send('/api/products/1', { action: 'review', rating: 5 })).status, 403);
+    const coins = (await balance()).nusa_coins;
+    await useRole('seller');
+    const sellerBalance = (await balance()).nusapay_balance;
+    assert.equal((await advance('TIBA_DI_TUJUAN')).status, 400);
+    const packing = await Promise.all([advance('DIKEMAS_UMKM'), advance('DIKEMAS_UMKM')]);
+    assert.deepEqual(packing.map(r => r.status).sort(), [200, 400]);
+    for (const status of ['DIJEMPUT_KURIR', 'DALAM_PENGIRIMAN', 'TIBA_DI_TUJUAN']) {
+      assert.equal((await (await advance(status)).json()).nextStatus, status);
+    }
+    assert.equal((await advance('SELESAI')).status, 400);
+    assert.equal((await balance()).nusapay_balance, sellerBalance);
+    await useRole('buyer');
+    const completed = await Promise.all([advance('SELESAI'), advance('SELESAI')]);
+    assert.deepEqual(completed.map(r => r.status).sort(), [200, 400]);
     const before = await balance();
-    const repeat = await send('/api/orders/' + createdOrderId, { action: 'advance_status', target_status: 'SELESAI' }, 'PATCH');
-    assert.equal(repeat.status, 400);
-    assert.equal((await balance()).nusa_coins, before.nusa_coins);
+    assert.equal(before.nusa_coins, coins + Math.max(250, Math.round(order.grand_total * 0.01)));
+    await useRole('seller');
+    assert.equal((await balance()).nusapay_balance, sellerBalance + order.subtotal_amount);
+    assert.equal((await review(4)).status, 400);
+    await useRole('buyer');
+    console.log('✅ Payment, role, status order, duplicate requests, single payout and reward verified.');
+
+    const detail = async () => (await request('/api/products/1')).json();
+    const original = await detail();
+    assert.equal((await review(0)).status, 400);
+    assert.equal((await review(4, 'x'.repeat(1001))).status, 400);
+    const reviews = await Promise.all([review(4, '   '), review(4)]);
+    assert.deepEqual(reviews.map(r => r.status).sort(), [200, 400]);
+    const updated = await detail();
+    assert.equal(updated.reviews.length, original.reviews.length + 1);
+    assert.equal(updated.reviews[0].comment, '');
+    assert.equal(updated.product.review_count, original.product.review_count + 1);
+    assert.equal(updated.product.rating, (original.product.rating * original.product.review_count + 4) / updated.product.review_count);
+    console.log('✅ One product review across two variants, rating and blank comment verified.');
+
     for (const product_id of [1, 6]) assert.equal((await send('/api/cart', { product_id, qty: 1 })).status, 200);
     assert.equal((await send('/api/orders', { voucher_code: 'ONGKIRNUSA' })).status, 400);
     const placed = await Promise.all([1, 2].map(() => send('/api/orders', { use_coins: true })));
@@ -331,6 +403,27 @@ async function runTests(demo) {
     const receipt = await placed.find(r => r.ok).json();
     assert.equal(receipt.orders.length, 2);
     assert.equal(receipt.orders.reduce((sum, row) => sum + row.grandTotal, 0), before.nusapay_balance - (await balance()).nusapay_balance);
+    const unmanaged = (await history()).orders.find(o => o.store_id === 3 && o.order_status === 'DIPROSES');
+    assert.ok(unmanaged);
+    await useRole('admin');
+    const admin = await (await request('/api/admin')).json();
+    assert.ok(admin.demoShipments.some(o => o.id === unmanaged.id));
+    assert.equal((await advance('DIKEMAS_UMKM', unmanaged.id)).status, 200);
+    await useRole('buyer');
+    for (let index = 0; index < 6; index++) {
+      assert.equal((await send('/api/cart', { product_id: 1, qty: 1 })).status, 200);
+      assert.equal((await send('/api/orders', { payment_method: 'QRIS' })).status, 200);
+    }
+    assert.equal((await request('/api/orders?before=-1')).status, 400);
+    const first = await history();
+    assert.equal(first.orders.length, 10);
+    assert.equal(first.nextCursor, first.orders.at(-1).id);
+    const last = await history('?before=' + first.nextCursor);
+    assert.equal(last.nextCursor, null);
+    assert.deepEqual(last.orders.map(row => row.id), [1]);
+    assert.equal(last.orders[0].items[0].order_id, 1);
+    assert.ok(last.orders[0].timelines.every(event => event.order_id === 1));
+    console.log('✅ Demo shipping for ownerless stores and buyer pagination across 11 orders verified.');
     console.log('✅ [10/10] Order Tracking Lifecycle & Escrow Release to Regional UMKM verified!');
 
     console.log('\n🎉 ALL 10 END-TO-END FULL-STACK CHECKS PASSED 100%!');

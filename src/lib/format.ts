@@ -1,3 +1,9 @@
+const ratingFormat = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 2 });
+
+export function formatRating(rating: number): string {
+  return ratingFormat.format(rating);
+}
+
 export function formatRupiah(amount: number): string {
   const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
   return 'Rp ' + safe.toLocaleString('id-ID');

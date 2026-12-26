@@ -3,9 +3,18 @@
 import React, { useEffect, useState } from 'react';
 import { ShieldCheck, Ticket, BarChart3, Award } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
+import { nextOrderStep, stepLabels, type OrderStep } from '@/lib/order-flow';
 import { formatRupiah } from '@/lib/format';
 
+interface DemoShipment {
+  id: number;
+  order_code: string;
+  order_status: OrderStep;
+  store_name: string;
+}
+
 export default function AdminDinasPage() {
+  const [shipping, setShipping] = useState(false);
   const { showToast } = useApp();
   const [adminData, setAdminData] = useState<any | null>(null);
 
@@ -36,6 +45,24 @@ export default function AdminDinasPage() {
   useEffect(() => {
     loadAdmin();
   }, []);
+
+  async function simulateShipment(id: number, target: OrderStep) {
+    if (shipping) return;
+    setShipping(true);
+    try {
+      const response = await fetch(`/api/orders/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'advance_status', target_status: target }),
+      });
+      if (!response.ok) showToast('Status berubah. Periksa kembali daftar pengiriman.', 'error');
+      await loadAdmin();
+    } catch {
+      showToast('Periksa koneksi dan muat ulang daftar pengiriman.', 'error');
+    } finally {
+      setShipping(false);
+    }
+  }
 
   const handleCertifyStore = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -100,6 +127,26 @@ export default function AdminDinasPage() {
             </div>
           ))}
         </div>
+      )}
+
+      {adminData?.demoShipments?.length > 0 && (
+        <section className="rounded-2xl border p-5 space-y-3 text-sm">
+          <h2 className="font-bold text-base">Simulasi pengiriman toko contoh</h2>
+          <p>Daftar ini memuat hingga 20 pesanan terlama dari toko tanpa akun penjual. Pembeli tetap mengonfirmasi penerimaan.</p>
+          {adminData.demoShipments.map((order: DemoShipment) => {
+            const target = nextOrderStep(order.order_status);
+            if (!target || target === 'SELESAI') return null;
+            return (
+              <div key={order.id} className="flex flex-wrap justify-between items-center gap-2">
+                <span>{order.order_code} · {order.store_name} · {stepLabels[order.order_status]}</span>
+                <button disabled={shipping} onClick={() => simulateShipment(order.id, target)}
+                  className="rounded-xl bg-emerald-800 text-white px-4 py-3 font-bold hover:bg-emerald-900 disabled:opacity-60">
+                  Tandai {stepLabels[target].toLowerCase()}
+                </button>
+              </div>
+            );
+          })}
+        </section>
       )}
 
       {/* Island GMV Distribution */}

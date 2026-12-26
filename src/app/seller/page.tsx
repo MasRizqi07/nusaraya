@@ -13,9 +13,20 @@ import {
   Plus,
   Send,
 } from 'lucide-react';
+import { nextOrderStep, stepLabels, type OrderStep } from '@/lib/order-flow';
 import { resolveUnitPrice } from '@/lib/pricing';
 import { useApp } from '@/context/AppContext';
 import { CULTURAL_CATEGORIES, formatRupiah } from '@/lib/format';
+
+interface SellerOrder {
+  id: number;
+  order_status: OrderStep | 'MENUNGGU_BAYAR';
+  order_code: string;
+  buyer_name: string;
+  courier_name: string;
+  grand_total: number;
+  payment_status: string;
+}
 
 export default function SellerCenterPage() {
   const { refreshAuth, showToast } = useApp();
@@ -39,7 +50,9 @@ export default function SellerCenterPage() {
   });
 
   // Seller Orders & WhatsApp Outbox
-  const [sellerOrders, setSellerOrders] = useState<any[]>([]);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [updatingOrder, setUpdatingOrder] = useState<number | null>(null);
+  const [sellerOrders, setSellerOrders] = useState<SellerOrder[]>([]);
   const [waLogs, setWaLogs] = useState<any[]>([]);
 
   // NusaModal Credit Scoring & Loans
@@ -81,16 +94,23 @@ export default function SellerCenterPage() {
   });
 
   const loadAllSellerData = async () => {
-    const [posRes, ordRes, waRes, finRes] = await Promise.all([
-      fetch('/api/pos', { cache: 'no-store' }),
-      fetch('/api/orders?scope=seller', { cache: 'no-store' }),
-      fetch('/api/notifications/whatsapp', { cache: 'no-store' }),
-      fetch('/api/financing', { cache: 'no-store' }),
-    ]);
-    if (posRes.ok) setPosData(await posRes.json());
-    if (ordRes.ok) setSellerOrders((await ordRes.json()).orders || []);
-    if (waRes.ok) setWaLogs((await waRes.json()).logs || []);
-    if (finRes.ok) setFinData(await finRes.json());
+    setLoadFailed(false);
+    try {
+      const [pos, orders, wa, financing] = await Promise.all(
+        ['/api/pos', '/api/orders?scope=seller', '/api/notifications/whatsapp', '/api/financing']
+          .map(async path => {
+            const res = await fetch(path, { cache: 'no-store', signal: AbortSignal.timeout(15000) });
+            if (!res.ok) throw new Error();
+            return res.json();
+          })
+      );
+      setPosData(pos);
+      setSellerOrders(orders.orders);
+      setWaLogs(wa.logs);
+      setFinData(financing);
+    } catch {
+      setLoadFailed(true);
+    }
   };
 
   useEffect(() => {
@@ -308,18 +328,23 @@ export default function SellerCenterPage() {
     }
   };
 
-  const handleAdvanceSellerOrder = async (orderId: number) => {
-    const res = await fetch(`/api/orders/${orderId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'advance_status' }),
-    });
-    const data = await res.json();
-    if (res.ok) {
-      loadAllSellerData();
-      showToast(`Pesanan diperbarui ke: ${data.nextStatus}`);
-    } else {
-      showToast(data.error || 'Gagal proses pesanan', 'error');
+  const handleAdvanceSellerOrder = async (orderId: number, target: OrderStep) => {
+    if (updatingOrder !== null) return;
+    setUpdatingOrder(orderId);
+    try {
+      const res = await fetch(`/api/orders/${orderId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'advance_status', target_status: target }),
+      });
+      const data = await res.json();
+      if (res.ok) showToast(`Status pesanan kini ${stepLabels[target].toLowerCase()}.`);
+      else showToast(data.error || 'Pesanan gagal diperbarui.', 'error');
+      await loadAllSellerData();
+    } catch {
+      showToast('Periksa koneksi dan muat ulang untuk melihat status terbaru.', 'error');
+    } finally {
+      setUpdatingOrder(null);
     }
   };
 
@@ -360,7 +385,16 @@ export default function SellerCenterPage() {
     showToast(`Dana Modal ${formatRupiah(loanAmount)} langsung cair ke Saldo NusaPay!`);
   };
 
-  const storeInfo = posData?.store;
+  if (loadFailed) {
+    return (
+      <div className="text-center py-12 space-y-4">
+        <p role="alert">Data toko gagal dimuat. Periksa koneksi dan coba lagi.</p>
+        <button onClick={loadAllSellerData} className="rounded-xl px-4 py-3 bg-emerald-800 text-white">Coba lagi</button>
+      </div>
+    );
+  }
+  if (!posData) return <p role="status" className="text-center py-12">Memuat toko…</p>;
+  const storeInfo = posData.store;
 
   return (
     <div className="max-w-7xl mx-auto px-3 sm:px-6 py-6 space-y-6">
@@ -393,27 +427,27 @@ export default function SellerCenterPage() {
           <div>
             <div className="text-emerald-200 text-[10px]">Skor Kredit UMKM</div>
             <div className="font-black text-sm text-amber-300">
-              {finData?.scoring?.score || 790} / 850
+              {finData?.scoring?.score ?? '—'} / 850
             </div>
           </div>
         </div>
       </div>
 
-      {/* 4 Main Pillar Tabs */}
-      <div className="flex gap-2 overflow-x-auto no-scrollbar">
-        {[
-          { id: 'ai_product', label: '🤖 AI Copywriting & Photo Studio + Upload Produk' },
-          { id: 'pos', label: '🧾 Kasir (POS) Toko Fisik & Buku Kas Sinkron Stok' },
-          { id: 'orders_wa', label: `📦 Pesanan, Stok & WhatsApp Penjual (${sellerOrders.length})` },
-          { id: 'financing', label: '💰 NusaModal (Credit Scoring & Talangan KUR)' },
-        ].map((t) => (
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2" role="group" aria-label="Menu penjual">
+        {([
+          { id: 'ai_product', label: 'Studio produk' },
+          { id: 'pos', label: 'Kasir dan buku kas' },
+          { id: 'orders_wa', label: `Pesanan dan WhatsApp (${sellerOrders.length})` },
+          { id: 'financing', label: 'NusaModal' },
+        ] as const).map((t) => (
           <button
             key={t.id}
-            onClick={() => setActiveTab(t.id as any)}
-            className={`px-4 py-2.5 rounded-2xl text-xs font-extrabold shrink-0 transition ${
+            onClick={() => setActiveTab(t.id)}
+            aria-pressed={activeTab === t.id}
+            className={`px-2 py-3 min-h-12 rounded-xl text-sm font-bold border ${
               activeTab === t.id
-                ? 'bg-emerald-600 text-white shadow'
-                : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-500'
+                ? 'bg-emerald-800 border-emerald-800 text-white'
+                : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600 hover:border-emerald-600'
             }`}
           >
             {t.label}
@@ -857,30 +891,36 @@ export default function SellerCenterPage() {
             {sellerOrders.length === 0 ? (
               <p className="text-xs text-slate-500">Belum ada pesanan masuk.</p>
             ) : (
-              sellerOrders.map((o) => (
-                <div key={o.id} className="p-4 rounded-2xl border dark:border-slate-800 space-y-2 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-black text-emerald-700 dark:text-emerald-400">
-                      {o.order_code} — {o.buyer_name}
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[10px]">
-                      {o.order_status}
-                    </span>
+              sellerOrders.map((o) => {
+                const target = nextOrderStep(o.order_status);
+                return (
+                  <div key={o.id} className="p-4 rounded-2xl border dark:border-slate-800 space-y-2 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-black text-emerald-700 dark:text-emerald-400">
+                        {o.order_code} — {o.buyer_name}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[10px]">
+                        {o.order_status === 'MENUNGGU_BAYAR' ? 'Menunggu pembayaran' : stepLabels[o.order_status]}
+                      </span>
+                    </div>
+                    <div className="text-slate-600 dark:text-slate-300">
+                      Kurir: <strong>{o.courier_name}</strong> • Total:{' '}
+                      <strong>{formatRupiah(o.grand_total)}</strong> ({o.payment_status})
+                    </div>
+                    {target === 'SELESAI' ? (
+                      <p>Menunggu konfirmasi penerimaan dari pembeli.</p>
+                    ) : target && o.payment_status !== 'WAITING_AGENT_CASH' ? (
+                      <button
+                        disabled={updatingOrder !== null}
+                        onClick={() => handleAdvanceSellerOrder(o.id, target)}
+                        className="px-4 py-3 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white font-bold disabled:opacity-60"
+                      >
+                        {updatingOrder === o.id ? 'Menyimpan…' : `Tandai ${stepLabels[target].toLowerCase()}`}
+                      </button>
+                    ) : null}
                   </div>
-                  <div className="text-slate-500">
-                    Kurir: <strong>{o.courier_name}</strong> • Total:{' '}
-                    <strong>{formatRupiah(o.grand_total)}</strong> ({o.payment_status})
-                  </div>
-                  {o.order_status !== 'SELESAI' && o.payment_status !== 'WAITING_AGENT_CASH' && (
-                    <button
-                      onClick={() => handleAdvanceSellerOrder(o.id)}
-                      className="px-3.5 py-2 rounded-xl bg-emerald-600 text-white font-bold"
-                    >
-                      Proses & Serahkan ke Kurir / Hub BUMDes →
-                    </button>
-                  )}
-                </div>
-              ))
+                );
+              })
             )}
           </div>
 

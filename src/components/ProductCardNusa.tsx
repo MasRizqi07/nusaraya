@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { Heart, MapPin, Scale, ShoppingCart, Star, BadgeCheck } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import type { Product } from '@/lib/catalog';
-import { formatCompact, formatRupiah } from '@/lib/format';
+import { formatCompact, formatRating, formatRupiah } from '@/lib/format';
 
 export function ProductCardNusa({ product: p }: { product: Product }) {
   const { liteMode, user, wishlistIds, compareList, addToCart, toggleWishlist, toggleCompare } =
@@ -86,7 +86,7 @@ export function ProductCardNusa({ product: p }: { product: Product }) {
           )}
         </div>
         <div className="flex flex-wrap items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300">
-          <Star className="fill-amber-400 text-amber-400" size={13} /> {p.rating} ·{' '}
+          <Star className="fill-amber-400 text-amber-400" size={13} /> {formatRating(p.rating)} ·{' '}
           {formatCompact(p.sold_count)} terjual
         </div>
         <span className="mb-1 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">

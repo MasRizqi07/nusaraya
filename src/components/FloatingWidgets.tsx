@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { MessageCircle, Scale, Send, X, Trash2 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
-import { formatRupiah } from '@/lib/format';
+import { formatRating, formatRupiah } from '@/lib/format';
 
 export function FloatingWidgets() {
   const {
@@ -209,7 +209,7 @@ export function FloatingWidgets() {
                         {p.is_preorder ? `PO (${p.harvest_date || p.preorder_days + ' hr'})` : 'Ready Stock'}
                       </div>
                       <div>
-                        <strong>Rating:</strong> ⭐ {p.rating} ({p.sold_count} terjual)
+                        <strong>Rating:</strong> ⭐ {formatRating(p.rating)} ({p.sold_count} terjual)
                       </div>
                     </div>
                   </div>

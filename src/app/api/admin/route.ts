@@ -1,3 +1,4 @@
+import { demoMode } from '@/lib/auth';
 import { authorize, failure, validBody } from '@/lib/access';
 import { NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
@@ -33,7 +34,14 @@ export async function GET() {
     totalJastipTrips: db.prepare(`SELECT COUNT(*) as c FROM jastip_trips`).get().c,
   };
 
-  return NextResponse.json({ stores, vouchers, islandStats, totals });
+  const demoShipments = demoMode ? db.prepare(
+    `SELECT o.id, o.order_code, o.order_status, s.name AS store_name
+     FROM orders o JOIN stores s ON s.id = o.store_id
+     WHERE s.owner_id IS NULL AND o.buyer_id <> ?
+       AND o.order_status IN ('DIPROSES', 'DIKEMAS_UMKM', 'DIJEMPUT_KURIR', 'DALAM_PENGIRIMAN')
+     ORDER BY o.id LIMIT 20`
+  ).all(actor.userId) : [];
+  return NextResponse.json({ stores, vouchers, islandStats, totals, demoShipments });
 }
 
 export async function POST(req: Request) {

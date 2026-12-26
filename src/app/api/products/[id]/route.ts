@@ -141,19 +141,7 @@ export async function POST(
   }
 
   if (body.action === 'review') {
-    const rating = Math.min(5, Math.max(1, Number(body.rating || 5)));
-    db.prepare(
-      `INSERT INTO reviews (product_id, user_name, user_city, rating, comment)
-       VALUES (?, ?, ?, ?, ?)`
-    ).run(
-      Number(id),
-      user?.name || 'Pembeli',
-      user?.kabupaten || 'Indonesia',
-      rating,
-      body.comment || 'Produk daerah sangat berkualitas dan otentik!'
-    );
-    db.prepare(`UPDATE products SET review_count = review_count + 1 WHERE id = ?`).run(Number(id));
-    return NextResponse.json({ ok: true });
+    return failure('Beri ulasan dari pesanan yang sudah selesai di Riwayat Pesanan.', 403);
   }
 
   return NextResponse.json({ error: 'Action tidak valid' }, { status: 400 });

@@ -1,285 +1,298 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { PackageCheck, Truck, CheckCircle2, Star, Banknote, X } from 'lucide-react';
+import { Check, PackageCheck, RefreshCw, Star, X } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { formatRupiah } from '@/lib/format';
+import { orderSteps, stepLabels, type OrderStep } from '@/lib/order-flow';
 
-const STEPS = [
-  'DIPROSES',
-  'DIKEMAS_UMKM',
-  'DIJEMPUT_KURIR',
-  'DALAM_PENGIRIMAN',
-  'TIBA_DI_TUJUAN',
-  'SELESAI',
-];
+interface Order {
+  id: number;
+  order_code: string;
+  order_status: OrderStep | 'MENUNGGU_BAYAR';
+  store_name: string;
+  grand_total: number;
+  payment_status: string;
+  payment_channel_detail: string | null;
+  cash_agent_code: string | null;
+  courier_name: string;
+  local_driver_name: string | null;
+  tracking_number: string | null;
+  is_reviewed: number;
+  items: {
+    id: number;
+    product_title: string;
+    variant: string;
+    qty: number;
+    unit_price: number;
+  }[];
+  timelines: { id: number; status_label: string; description: string }[];
+}
+
+interface OrderPage {
+  orders: Order[];
+  nextCursor: number | null;
+}
+
+const primary = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-4 py-2 bg-emerald-800 text-white hover:bg-emerald-900 disabled:opacity-60 text-sm font-bold';
+const secondary = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-3 py-2 border border-slate-400 text-sm font-bold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60';
+const muted = 'text-slate-600 dark:text-slate-300';
+
+function Tracking({ order }: { order: Order }) {
+  if (order.payment_status === 'WAITING_AGENT_CASH') {
+    return (
+      <div className="bg-amber-50 text-amber-950 rounded-xl p-4">
+        Tunjukkan kode <strong className="font-mono text-base">{order.cash_agent_code}</strong> saat
+        membayar di loket mitra atau BUMDes.
+      </div>
+    );
+  }
+  const current = orderSteps.findIndex(step => step === order.order_status);
+  return (
+    <ol aria-label="Tahap pengiriman" className="grid grid-cols-3 sm:grid-cols-6 gap-x-1 gap-y-3 text-xs">
+      {orderSteps.map((step, index) => (
+        <li
+          key={step}
+          aria-current={index === current ? 'step' : undefined}
+          className={`border-t-4 pt-2 ${index <= current
+            ? 'border-emerald-700 dark:border-emerald-400 text-emerald-900 dark:text-emerald-200 font-bold'
+            : 'border-slate-200 dark:border-slate-700 ' + muted}`}
+        >
+          {index < current ? <Check size={14} className="inline" aria-label="Sudah" /> : `${index + 1}. `}
+          {stepLabels[step]}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+type Action = 'receive' | 'review';
+
+function OrderDialog({ order, action, close, saved }: {
+  order: Order;
+  action: Action;
+  close: () => void;
+  saved: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [rating, setRating] = useState(0);
+  const review = action === 'review';
+
+  useEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    return () => element.close();
+  }, []);
+
+  function dismiss() {
+    dialog.current?.close();
+    close();
+  }
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const comment = new FormData(event.currentTarget).get('comment');
+    setBusy(true);
+    setError('');
+    try {
+      const res = await fetch(`/api/orders/${order.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(review
+          ? { action: 'submit_review', rating, comment }
+          : { action: 'advance_status', target_status: 'SELESAI' }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!res.ok) {
+        const data = await res.json();
+        setError(data.error || 'Gagal menyimpan. Periksa status pesanan.');
+        return;
+      }
+      dialog.current?.close();
+      saved();
+    } catch {
+      setError('Koneksi terputus. Periksa status pesanan sebelum mencoba lagi.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <dialog ref={dialog} aria-labelledby="action-title" onCancel={event => {
+      event.preventDefault();
+      if (!busy) dismiss();
+    }} className="m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl p-5 bg-white dark:bg-slate-900 text-inherit backdrop:bg-black/60">
+      <form onSubmit={submit} className="space-y-4 text-sm">
+        <div className="flex justify-between items-center">
+          <h2 id="action-title" className="font-black text-lg">{review ? 'Ulas pesanan' : 'Paket sudah diterima?'}</h2>
+          <button type="button" aria-label="Tutup" className="p-3" disabled={busy} onClick={dismiss}><X size={20} /></button>
+        </div>
+        <p>{order.store_name} · {order.order_code}</p>
+        {review ? (
+          <>
+            <fieldset disabled={busy}>
+              <legend className="mb-2">Nilai untuk semua produk dalam pesanan ini</legend>
+              <div className="flex gap-1">
+                {[1, 2, 3, 4, 5].map(value => (
+                  <label key={value} className="flex-1 cursor-pointer">
+                    <input type="radio" className="peer sr-only" name="rating" value={value} required
+                      aria-label={`${value} bintang`} checked={rating === value} onChange={() => setRating(value)} />
+                    <span className="flex items-center justify-center gap-1 h-11 rounded-lg border border-slate-400 peer-checked:bg-amber-200 peer-checked:text-slate-950 peer-checked:border-amber-800 peer-focus-visible:ring-2 ring-emerald-600">
+                      <Star size={15} fill={rating >= value ? 'currentColor' : 'none'} />{value}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            <label className="block">Komentar (opsional)
+              <textarea name="comment" disabled={busy} maxLength={1000} rows={3}
+                className="block mt-2 w-full rounded-xl border border-slate-400 p-3 dark:bg-slate-800" />
+            </label>
+          </>
+        ) : (
+          <p>Pastikan semua barang sudah sampai dan sesuai. Setelah kamu konfirmasi, dana pesanan akan diteruskan ke penjual.</p>
+        )}
+        {error && <p role="alert" className="text-red-800 dark:text-red-300">{error}</p>}
+        <button type="submit" disabled={busy} className={primary + ' w-full'}>
+          {busy ? 'Menyimpan…' : review ? 'Kirim ulasan' : 'Ya, selesaikan pesanan'}
+        </button>
+      </form>
+    </dialog>
+  );
+}
 
 export default function OrdersTrackingPage() {
   const { refreshAuth, showToast } = useApp();
-  const [orders, setOrders] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [reviewOrder, setReviewOrder] = useState<any | null>(null);
-  const [rating, setRating] = useState(5);
-  const [comment, setComment] = useState('Produk daerah asli luar biasa bagus dan pengiriman hemat!');
-
-  const loadOrders = async () => {
-    setLoading(true);
-    const res = await fetch('/api/orders', { cache: 'no-store' });
-    if (res.ok) {
-      const data = await res.json();
-      setOrders(data.orders || []);
-    }
-    setLoading(false);
-  };
+  const [page, setPage] = useState<OrderPage | null>(null);
+  const [cursors, setCursors] = useState<number[]>([]);
+  const [retry, setRetry] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const [dialog, setDialog] = useState<{ order: Order; action: Action } | null>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const before = cursors.at(-1);
 
   useEffect(() => {
-    loadOrders();
-  }, []);
-
-  const advanceOrder = async (orderId: number, targetStatus?: string) => {
-    const res = await fetch(`/api/orders/${orderId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'advance_status', target_status: targetStatus }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast(data.error || 'Gagal memperbarui status', 'error');
-      return;
+    const controller = new AbortController();
+    async function load() {
+      try {
+        const res = await fetch(before ? `/api/orders?before=${before}` : '/api/orders', {
+          cache: 'no-store',
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+        });
+        if (!res.ok) throw new Error();
+        const result: OrderPage = await res.json();
+        if (!Array.isArray(result.orders)) throw new Error();
+        if (!controller.signal.aborted) setPage(result);
+      } catch {
+        if (!controller.signal.aborted) setFailed(true);
+      }
     }
-    await refreshAuth();
-    loadOrders();
-    showToast(
-      data.nextStatus === 'SELESAI'
-        ? 'Pesanan Selesai! Dana Escrow cair ke UMKM & kamu dapat cashback Koin Nusa!'
-        : `Status pengiriman maju ke: ${data.nextStatus}`
-    );
-  };
+    void load();
+    return () => controller.abort();
+  }, [before, retry]);
 
-  const submitReview = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!reviewOrder) return;
-    const res = await fetch(`/api/orders/${reviewOrder.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'submit_review', rating, comment }),
-    });
-    if (res.ok) {
-      setReviewOrder(null);
-      loadOrders();
-      showToast('Terima kasih! Ulasanmu membantu reputasi & credit score UMKM Daerah.');
-    }
-  };
+  function openDialog(button: HTMLButtonElement, order: Order, action: Action) {
+    trigger.current = button;
+    setDialog({ order, action });
+  }
+
+  function reload(history = cursors) {
+    setPage(null);
+    setFailed(false);
+    setCursors(history);
+    setRetry(count => count + 1);
+    heading.current?.focus();
+  }
 
   return (
-    <div className="max-w-5xl mx-auto px-3 sm:px-6 py-6 space-y-6">
-      <div>
-        <h1 className="text-xl sm:text-2xl font-black flex items-center gap-2">
-          <PackageCheck className="w-6 h-6 text-emerald-600" />
-          <span>Riwayat Pesanan & Pelacakan Logistik Desa-ke-Kota</span>
+    <section className="max-w-4xl mx-auto px-4 sm:px-6 py-6 space-y-5 text-sm">
+      <header className="flex flex-wrap gap-3 items-center justify-between">
+        <h1 ref={heading} tabIndex={-1} className="text-xl sm:text-2xl font-black flex items-center gap-2 scroll-mt-40">
+          <PackageCheck className="text-emerald-700 dark:text-emerald-300" /> Riwayat pesanan
         </h1>
-        <p className="text-xs text-slate-500">
-          Pantau perjalanan paket dari Ojek Desa, Hub Konsolidasi BUMDes Kecamatan, hingga tiba di rumahmu.
-        </p>
-      </div>
+        {page && <button className={secondary} onClick={() => reload()}><RefreshCw size={16} /> Perbarui</button>}
+      </header>
 
-      {loading ? (
-        <div className="py-12 text-center text-sm font-bold text-slate-500">Memuat pesanan...</div>
-      ) : orders.length === 0 ? (
-        <div className="bg-white dark:bg-slate-900 rounded-3xl border p-12 text-center space-y-3">
-          <h2 className="font-extrabold">Belum Ada Pesanan</h2>
-          <Link href="/" className="inline-block px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">
-            Mulai Belanja
-          </Link>
+      {failed ? (
+        <div className="py-10 text-center space-y-4">
+          <p role="alert">Riwayat pesanan gagal dimuat. Periksa koneksi atau masuk kembali.</p>
+          <button className={primary} onClick={() => reload()}>Coba lagi</button>
         </div>
-      ) : (
-        <div className="space-y-5">
-          {orders.map((ord) => {
-            const stepIdx = Math.max(0, STEPS.indexOf(ord.order_status));
-            const isWaitingCash = ord.payment_status === 'WAITING_AGENT_CASH';
-
-            return (
-              <div
-                key={ord.id}
-                className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4 shadow-sm"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b dark:border-slate-800 pb-3">
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-black text-sm text-emerald-700 dark:text-emerald-400">
-                        {ord.order_code}
-                      </span>
-                      <span className="text-xs font-extrabold">• 🏪 {ord.store_name}</span>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-bold">
-                        {ord.order_status.replace(/_/g, ' ')}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">
-                      Kurir: <strong>{ord.courier_name}</strong>
-                      {ord.local_driver_name && ` (${ord.local_driver_name})`}
-                      {ord.tracking_number && ` • Resi: ${ord.tracking_number}`}
-                    </div>
-                  </div>
-
-                  <div className="text-right">
-                    <div className="text-[11px] text-slate-500">{ord.payment_channel_detail}</div>
-                    <div className="font-black text-base text-emerald-700 dark:text-emerald-400">
-                      {formatRupiah(ord.grand_total)}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Cash-In Pending Alert */}
-                {isWaitingCash && (
-                  <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/60 border border-amber-400 flex flex-wrap items-center justify-between gap-3 text-xs">
-                    <div className="flex items-center gap-2.5">
-                      <Banknote className="w-5 h-5 text-amber-600 shrink-0" />
-                      <div>
-                        <div className="font-black text-amber-900 dark:text-amber-200">
-                          Menunggu Setoran Tunai di Loket Agen Warung / BUMDes — Kode:{' '}
-                          <span className="font-mono text-sm underline">{ord.cash_agent_code}</span>
-                        </div>
-                        <div className="text-[11px] text-amber-800 dark:text-amber-300">
-                          Setor uang tunai ke Mitra Warung terdekat menggunakan kode di atas.
-                        </div>
-                      </div>
-                    </div>
-                    <Link
-                      href="/mitra"
-                      className="px-3.5 py-2 rounded-xl bg-amber-500 text-slate-950 font-black"
-                    >
-                      Lunasi di Loket Mitra (/mitra) →
-                    </Link>
-                  </div>
-                )}
-
-                {/* Order Items */}
-                <div className="space-y-2">
-                  {ord.items?.map((it: any) => (
-                    <div key={it.id} className="flex items-center justify-between text-xs bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-xl">
-                      <div className="flex items-center gap-2.5">
-                        <span className="text-xl">{it.product_emoji}</span>
-                        <div>
-                          <div className="font-bold">{it.product_title}</div>
-                          <div className="text-[11px] text-slate-500">
-                            {it.qty} x {formatRupiah(it.unit_price)} ({it.variant} • {it.applied_tier})
-                          </div>
-                        </div>
-                      </div>
-                      <span className="font-extrabold">{formatRupiah(it.qty * it.unit_price)}</span>
-                    </div>
-                  ))}
-                </div>
-
-                {/* 5-Stage Visual Stepper */}
-                {!isWaitingCash && (
-                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 pt-1">
-                    {STEPS.map((st, i) => {
-                      const done = i <= stepIdx;
-                      return (
-                        <div
-                          key={st}
-                          className={`p-2 rounded-xl text-center text-[10px] font-extrabold border ${
-                            done
-                              ? 'bg-emerald-600 text-white border-emerald-600'
-                              : 'bg-slate-50 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700'
-                          }`}
-                        >
-                          {st.replace(/_/g, ' ')}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* Detailed Timeline History */}
-                <div className="space-y-2 pl-3 border-l-2 border-emerald-500 text-xs">
-                  {ord.timelines?.map((tl: any) => (
-                    <div key={tl.id}>
-                      <div className="font-extrabold text-slate-800 dark:text-slate-200">
-                        {tl.status_label}
-                      </div>
-                      <div className="text-[11px] text-slate-500">{tl.description}</div>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Interactive Action Buttons */}
-                <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t dark:border-slate-800">
-                  {!isWaitingCash && ord.order_status !== 'SELESAI' && (
-                    <>
-                      <button
-                        onClick={() => advanceOrder(ord.id)}
-                        className="px-3.5 py-2 rounded-xl border border-emerald-600 text-emerald-700 dark:text-emerald-300 text-xs font-extrabold flex items-center gap-1.5 hover:bg-emerald-50"
-                      >
-                        <Truck className="w-3.5 h-3.5" /> Simulasikan Pergerakan Kurir
-                      </button>
-                      <button
-                        onClick={() => advanceOrder(ord.id, 'SELESAI')}
-                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" /> Pesanan Diterima (Cairkan Escrow)
-                      </button>
-                    </>
-                  )}
-
-                  {ord.order_status === 'SELESAI' && !ord.is_reviewed && (
-                    <button
-                      onClick={() => setReviewOrder(ord)}
-                      className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 text-xs font-black flex items-center gap-1.5"
-                    >
-                      <Star className="w-3.5 h-3.5" /> Beri Rating & Ulasan UMKM
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+      ) : !page ? (
+        <p role="status" className="py-10 text-center">Memuat pesanan…</p>
+      ) : !page.orders.length ? (
+        <div className="py-10 text-center space-y-4">
+          <h2 className="font-bold">{before ? 'Tidak ada pesanan lain' : 'Belum ada pesanan'}</h2>
+          {!before && <Link href="/" className={primary}>Mulai belanja</Link>}
         </div>
-      )}
-
-      {/* Review Modal */}
-      {reviewOrder && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="font-extrabold text-base">Ulas Pesanan {reviewOrder.store_name}</h3>
-              <button onClick={() => setReviewOrder(null)}>
-                <X className="w-5 h-5" />
-              </button>
+      ) : page.orders.map(order => (
+        <article key={order.id} className="rounded-2xl border border-slate-200 dark:border-slate-700 dark:bg-slate-900 p-4 sm:p-6 space-y-5">
+          <header className="flex flex-wrap gap-2 justify-between items-start">
+            <div>
+              <p className={muted + ' text-xs mb-1'}>{order.order_code}</p>
+              <h2 className="font-extrabold text-base">{order.store_name}</h2>
             </div>
-            <form onSubmit={submitReview} className="space-y-3 text-xs">
-              <div className="flex gap-2">
-                {[1, 2, 3, 4, 5].map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    onClick={() => setRating(r)}
-                    className={`px-3 py-1.5 rounded-lg font-bold border ${
-                      rating >= r ? 'bg-amber-400 text-slate-950 border-amber-500' : ''
-                    }`}
-                  >
-                    ⭐ {r}
-                  </button>
-                ))}
-              </div>
-              <textarea
-                rows={3}
-                value={comment}
-                onChange={(e) => setComment(e.target.value)}
-                className="w-full p-3 rounded-xl border dark:bg-slate-800 dark:border-slate-700"
-              />
-              <button
-                type="submit"
-                className="w-full py-2.5 rounded-xl bg-emerald-600 text-white font-black"
-              >
-                Kirim Ulasan
-              </button>
-            </form>
+            <strong className="text-emerald-800 dark:text-emerald-300">
+              {order.order_status === 'MENUNGGU_BAYAR' ? 'Menunggu pembayaran' : stepLabels[order.order_status]}
+            </strong>
+          </header>
+          <ul className="space-y-3">
+            {order.items.map(item => (
+              <li key={item.id} className="flex flex-wrap gap-2 justify-between">
+                <div className="flex-1 basis-44">
+                  <p className="font-semibold">{item.product_title}</p>
+                  <p className={muted}>{item.variant} · <span className="whitespace-nowrap">{item.qty} × {formatRupiah(item.unit_price)}</span></p>
+                </div>
+                <span>{formatRupiah(item.qty * item.unit_price)}</span>
+              </li>
+            ))}
+          </ul>
+          <div className="flex flex-wrap gap-2 justify-between border-t dark:border-slate-700 pt-3">
+            <span className={muted}>{order.payment_channel_detail}</span>
+            <strong>Total {formatRupiah(order.grand_total)}</strong>
           </div>
-        </div>
+          <Tracking order={order} />
+          <details>
+            <summary className="cursor-pointer font-bold py-2">Detail pengiriman</summary>
+            <p>{order.courier_name} {order.local_driver_name}</p>
+            {order.tracking_number && <p className={muted}>Resi {order.tracking_number}</p>}
+            <ol className="mt-3 pl-4 border-l-2 border-emerald-600 space-y-3">
+              {order.timelines.map(event => (
+                <li key={event.id}><strong>{event.status_label}</strong><p className={muted}>{event.description}</p></li>
+              ))}
+            </ol>
+          </details>
+          {order.order_status === 'TIBA_DI_TUJUAN' && (
+            <button className={primary} onClick={event => openDialog(event.currentTarget, order, 'receive')}>Konfirmasi penerimaan</button>
+          )}
+          {order.order_status === 'SELESAI' && (order.is_reviewed
+            ? <p className={muted}>Ulasan sudah dikirim.</p>
+            : <button className={primary} onClick={event => openDialog(event.currentTarget, order, 'review')}>Beri ulasan</button>)}
+        </article>
+      ))}
+      {(before || page?.nextCursor) && (
+        <nav aria-label="Halaman pesanan" className="flex flex-wrap gap-2 justify-between items-center">
+          <button className={secondary} disabled={!before} onClick={() => reload(cursors.slice(0, -1))}>Lebih baru</button>
+          <span>Halaman {cursors.length + 1}</span>
+          <button className={secondary} disabled={!page?.nextCursor} onClick={() => {
+            if (page?.nextCursor) reload([...cursors, page.nextCursor]);
+          }}>Lebih lama</button>
+        </nav>
       )}
-    </div>
+      {dialog && <OrderDialog {...dialog} close={() => {
+        setDialog(null);
+        trigger.current?.focus();
+      }} saved={() => {
+        setDialog(null);
+        reload();
+        void refreshAuth();
+        showToast(dialog.action === 'review' ? 'Ulasan terkirim.' : 'Pesanan selesai.');
+      }} />}
+    </section>
   );
 }

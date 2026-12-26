@@ -138,7 +138,7 @@ export function NavbarSuperApp() {
             <span className="hidden sm:inline">Kirim ke</span>
             <select
               aria-label="Lokasi pengiriman"
-              className="min-w-0 bg-transparent font-semibold dark:bg-slate-900"
+              className="min-w-0 appearance-none cursor-pointer bg-transparent font-semibold dark:bg-slate-900 dark:text-slate-100"
               value={user?.kabupaten || ''}
               onChange={(e) => {
                 if (!user) return setShowAuthModal(true);
@@ -151,6 +151,7 @@ export function NavbarSuperApp() {
                 <option key={loc.kabupaten}>{loc.kabupaten}</option>
               ))}
             </select>
+            <ChevronDown aria-hidden="true" size={14} className="shrink-0" />
           </label>
           <div className="flex shrink-0 items-center gap-3 sm:gap-6">
             {demoMode && (
@@ -209,7 +210,7 @@ export function NavbarSuperApp() {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Cari produk, toko, atau daerah"
-            className="h-11 w-full rounded-full border border-[#d4dfda] bg-[#f8faf9] pl-5 pr-14 text-sm placeholder:text-slate-500 focus:border-emerald-700 dark:border-slate-600 dark:bg-slate-800"
+            className="h-11 w-full rounded-full border border-[#d4dfda] bg-[#f8faf9] pl-5 pr-14 text-sm placeholder:text-slate-600 dark:placeholder:text-slate-300 focus:border-emerald-700 dark:border-slate-600 dark:bg-slate-800"
           />
           <button
             aria-label="Cari"

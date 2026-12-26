@@ -1,3 +1,4 @@
+import { hashPassword, verifyPassword } from '@/lib/password';
 import { failure, validBody } from '@/lib/access';
 import { NextResponse } from 'next/server';
 import { getDb, withTransaction } from '@/lib/db';
@@ -5,9 +6,7 @@ import {
   clearSessionCookie,
   demoMode,
   getSessionUserId,
-  hashPassword,
   setSessionCookie,
-  verifyPassword,
 } from '@/lib/auth';
 
 export const runtime = 'nodejs';
