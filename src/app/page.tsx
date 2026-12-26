@@ -515,7 +515,9 @@ export default function HomePage() {
                       : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-emerald-500'
                   }`}
                 >
-                  <div className="text-xl">{isl.emoji}</div>
+                  <div className="font-mono text-xs font-semibold uppercase tracking-wide opacity-80">
+                    {isl.code}
+                  </div>
                   <div className="font-extrabold text-xs mt-1">{isl.shortLabel}</div>
                   <div className="text-[10px] opacity-80 line-clamp-1">
                     {isl.provinces.length} Provinsi Sentra
@@ -529,7 +531,7 @@ export default function HomePage() {
           {activeIslandMeta && (
             <div className="p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2.5">
               <div className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
-                {activeIslandMeta.emoji} {activeIslandMeta.label}: {activeIslandMeta.tagline}
+                {activeIslandMeta.label}: {activeIslandMeta.tagline}
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] font-bold text-slate-500 mr-1">Pilih Provinsi:</span>
@@ -588,7 +590,6 @@ export default function HomePage() {
                       : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-amber-400'
                   }`}
                 >
-                  <span>{cat.emoji}</span>
                   <span>{cat.label}</span>
                 </button>
               );

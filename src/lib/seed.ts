@@ -1,11 +1,11 @@
 import { randomBytes } from 'node:crypto';
-import { hashPassword } from './password';
+import { hashPasswordSync } from './password';
 
 export function seedNusaRayaDatabase(db: any) {
   const countRow = db.prepare('SELECT COUNT(*) as cnt FROM users').get();
   if (countRow && countRow.cnt > 0) return;
 
-  const pwHash = hashPassword(randomBytes(32).toString('hex'));
+  const pwHash = hashPasswordSync(randomBytes(32).toString('hex'));
 
   // 1. Seed 4 Demo Ecosystem Accounts
   const insertUser = db.prepare(`
@@ -976,8 +976,8 @@ export function seedNusaRayaDatabase(db: any) {
   `);
   const trips = [
     [
-      1,
-      'Rina Kusuma (Verified Traveler)',
+      3,
+      'Rina Kusuma (Pelancong Rutin)',
       4.98,
       'Kota Yogyakarta',
       'DI Yogyakarta',

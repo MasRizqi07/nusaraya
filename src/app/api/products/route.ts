@@ -1,8 +1,20 @@
-import { authorize, failure, validBody } from '@/lib/access';
-import { productPhoto } from '@/lib/catalog';
+import { randomBytes } from 'node:crypto';
 import { NextResponse } from 'next/server';
+import { authorize, failure } from '@/lib/access';
+import { productPhoto } from '@/lib/catalog';
 import { getDb } from '@/lib/db';
 import { parseWholesaleTiers } from '@/lib/pricing';
+import {
+  asInt,
+  asOptionalBool,
+  asOptionalInt,
+  asOptionalString,
+  asRequiredString,
+  asSafeImageUrl,
+  handleRouteError,
+  isPlainObject,
+  privateJson,
+} from '@/lib/validation';
 
 export const runtime = 'nodejs';
 
@@ -25,7 +37,7 @@ export async function GET(req: Request) {
   const sort = searchParams.get('sort') || 'popular';
 
   const where: string[] = ['1=1'];
-  const params: any[] = [];
+  const params: Array<string | number> = [];
 
   if (q) {
     where.push(
@@ -54,7 +66,7 @@ export async function GET(req: Request) {
     where.push('s.badge = ?');
     params.push(badge);
   }
-  if (storeId) {
+  if (storeId && /^\d+$/.test(storeId)) {
     where.push('p.store_id = ?');
     params.push(Number(storeId));
   }
@@ -74,27 +86,35 @@ export async function GET(req: Request) {
       `SELECT p.*,
               s.name as store_name, s.slug as store_slug, s.badge as store_badge,
               s.cert_number, s.cert_authority, s.island, s.province, s.kabupaten,
-              s.hub_name, s.phone_wa as store_phone_wa, s.avatar_emoji as store_emoji, s.rating as store_rating
+              s.hub_name, s.avatar_emoji as store_emoji, s.rating as store_rating
        FROM products p
        JOIN stores s ON s.id = p.store_id
        WHERE ${where.join(' AND ')}
-       ORDER BY ${orderBy}`
+       ORDER BY ${orderBy}
+       LIMIT 120`
     )
     .all(...params);
 
   const products = rows
-    .map((row: any) => {
-      const tiers = parseWholesaleTiers(row.wholesale_tiers_json);
+    .map((row: Record<string, unknown>) => {
+      const tiers = parseWholesaleTiers(String(row.wholesale_tiers_json || '[]'));
       return {
         ...row,
-        image_url: productPhoto(row.sku, row.image_url),
+        image_url: productPhoto(String(row.sku || ''), (row.image_url as string | null) ?? null),
         wholesale_tiers: tiers,
         lowest_wholesale_price: tiers.length > 0 ? tiers[tiers.length - 1].price : null,
       };
     })
-    .filter((p: any) => (!wholesale ? true : p.wholesale_tiers.length > 0));
+    .filter((p: { wholesale_tiers: unknown[] }) =>
+      !wholesale ? true : p.wholesale_tiers.length > 0
+    );
 
-  const stores = db.prepare(`SELECT id, name, slug, badge, island, province, kabupaten, cert_number, cert_authority, hub_name, description, avatar_emoji, rating, is_verified FROM stores ORDER BY rating DESC`).all();
+  const stores = db
+    .prepare(
+      `SELECT id, name, slug, badge, island, province, kabupaten, cert_number, cert_authority, hub_name, description, avatar_emoji, rating, is_verified
+       FROM stores ORDER BY rating DESC LIMIT 60`
+    )
+    .all();
 
   return NextResponse.json({ products, stores });
 }
@@ -103,87 +123,158 @@ export async function POST(req: Request) {
   const actor = await authorize('seller');
   if (actor instanceof NextResponse) return actor;
   const db = getDb();
-  const userId = actor.userId;
   const body = await req.json().catch(() => null);
-  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
-
-  const store = db.prepare(`SELECT * FROM stores WHERE owner_id = ?`).get(userId);
-
-  const title = (body.title || '').trim();
-  const price = Number(body.price || 0);
-  if (!title || !Number.isSafeInteger(price) || price <= 0 || price > 1e10 ||
-    ![body.stock ?? 40, body.preorder_quota ?? 0].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 100000)) {
-    return NextResponse.json({ error: 'Judul dan harga produk wajib valid.' }, { status: 400 });
-  }
-
-  const slug =
-    title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/(^-|-$)/g, '') +
-    '-' +
-    Date.now().toString().slice(-5);
-
-  const sku = body.sku || `NR-${store.id}-${Date.now().toString().slice(-4)}`;
-  const tiersJson =
-    typeof body.wholesale_tiers_json === 'string'
-      ? body.wholesale_tiers_json
-      : JSON.stringify(body.wholesale_tiers || []);
-  const variantsJson =
-    typeof body.variants_json === 'string'
-      ? body.variants_json
-      : JSON.stringify(body.variants || ['Standar']);
+  if (!isPlainObject(body)) return failure('Isi permintaan tidak valid.');
 
   try {
-    const variants: unknown = JSON.parse(variantsJson);
-    const tiers: unknown = JSON.parse(tiersJson);
-    if (!Array.isArray(variants) || !variants.length || !variants.every(v => typeof v === 'string' && v.trim()) ||
-        !Array.isArray(tiers) || tiers.length !== parseWholesaleTiers(tiersJson).length) {
-      return failure('Varian atau harga grosir tidak valid.');
-    }
-  } catch {
-    return failure('Format varian atau harga grosir tidak valid.');
-  }
-  const res = db
-    .prepare(
-      `INSERT INTO products (
-        store_id, sku, title, slug, category, cultural_tag, price, original_price,
-        wholesale_tiers_json, stock, weight_gram, length_cm, width_cm, height_cm,
-        is_flash_sale, is_preorder, preorder_days, harvest_date, preorder_quota,
-        is_cod_supported, is_free_shipping, authenticity_claim, variants_json,
-        image_url, image_gradient, image_emoji, description, story_origin, rating, review_count
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`
-    )
-    .run(
-      store.id,
-      sku,
-      title,
-      slug,
-      body.category || 'Produk UMKM Daerah',
-      body.cultural_tag || 'Rempah_Bumi',
-      price,
-      Number(body.original_price || Math.round(price * 1.2)),
-      tiersJson,
-      Number(body.stock ?? 40),
-      Number(body.weight_gram || 500),
-      Number(body.length_cm || 20),
-      Number(body.width_cm || 15),
-      Number(body.height_cm || 10),
-      body.is_flash_sale ? 1 : 0,
-      body.is_preorder ? 1 : 0,
-      Number(body.preorder_days || 0),
-      body.harvest_date || null,
-      Number(body.preorder_quota || 0),
-      body.is_cod_supported === false ? 0 : 1,
-      body.is_free_shipping === false ? 0 : 1,
-      body.authenticity_claim || `Produk Asli UMKM ${store.kabupaten}, ${store.province}`,
-      variantsJson,
-      body.image_url || null,
-      body.image_gradient || 'from-emerald-700 via-teal-800 to-slate-900',
-      body.image_emoji || '🛍️',
-      body.description || title,
-      body.story_origin || `Diproduksi langsung oleh pelaku UMKM ${store.name} di ${store.kabupaten}.`
-    );
+    const store = db
+      .prepare(`SELECT * FROM stores WHERE owner_id = ?`)
+      .get(actor.userId);
+    if (!store) return failure('Toko tidak ditemukan.', 404);
 
-  return NextResponse.json({ ok: true, productId: Number(res.lastInsertRowid) });
+    const title = asRequiredString(body.title, 'Judul produk', { min: 2, max: 180 });
+    const price = asInt(body.price, 'Harga produk', { min: 100, max: 10_000_000_000 });
+    const stock = asOptionalInt(body.stock, 'Stok produk', 40, { min: 0, max: 100000 });
+    const isPreorder = asOptionalBool(body.is_preorder, 'Mode pre-order', false);
+    const preorderQuota = asOptionalInt(
+      body.preorder_quota,
+      'Kuota pre-order',
+      isPreorder ? Math.max(1, stock) : 0,
+      { min: 0, max: 100000 }
+    );
+    const originalPrice = asOptionalInt(
+      body.original_price,
+      'Harga coret',
+      Math.round(price * 1.2),
+      { min: 100, max: 10_000_000_000 }
+    );
+    const weightGram = asOptionalInt(body.weight_gram, 'Berat (gram)', 500, {
+      min: 10,
+      max: 500000,
+    });
+    const lengthCm = asOptionalInt(body.length_cm, 'Panjang (cm)', 20, { min: 1, max: 500 });
+    const widthCm = asOptionalInt(body.width_cm, 'Lebar (cm)', 15, { min: 1, max: 500 });
+    const heightCm = asOptionalInt(body.height_cm, 'Tinggi (cm)', 10, { min: 1, max: 500 });
+    const preorderDays = asOptionalInt(body.preorder_days, 'Durasi pre-order (hari)', 0, {
+      min: 0,
+      max: 180,
+    });
+    const isFlashSale = asOptionalBool(body.is_flash_sale, 'Flash sale', false);
+    const isCodSupported = asOptionalBool(body.is_cod_supported, 'Dukungan COD', true);
+    const isFreeShipping = asOptionalBool(body.is_free_shipping, 'Subsidi ongkir', true);
+
+    const category = asOptionalString(body.category, 'Kategori', {
+      max: 80,
+      fallback: 'Produk UMKM Daerah',
+    });
+    const culturalTag = asOptionalString(body.cultural_tag, 'Tag budaya', {
+      max: 60,
+      fallback: 'Rempah_Bumi',
+    });
+    const sku = asOptionalString(body.sku, 'SKU', {
+      max: 48,
+      fallback: `NR-${store.id}-${randomBytes(3).toString('hex').toUpperCase()}`,
+    });
+    const harvestDate = asOptionalString(body.harvest_date, 'Tanggal panen', { max: 80 }) || null;
+    const authenticityClaim = asOptionalString(body.authenticity_claim, 'Klaim keaslian', {
+      max: 240,
+      fallback: `Produk Asli UMKM ${store.kabupaten}, ${store.province}`,
+    });
+    const imageUrl = asSafeImageUrl(body.image_url);
+    const imageGradient = asOptionalString(body.image_gradient, 'Gradien fallback', {
+      max: 120,
+      fallback: 'from-emerald-800 to-teal-900',
+    });
+    const imageEmoji = asOptionalString(body.image_emoji, 'Ikon teks', {
+      max: 16,
+      fallback: '',
+    });
+    const description = asOptionalString(body.description, 'Deskripsi produk', {
+      max: 4000,
+      fallback: title,
+    });
+    const storyOrigin = asOptionalString(body.story_origin, 'Kisah asal produk', {
+      max: 2000,
+      fallback: `Diproduksi langsung oleh pelaku UMKM ${store.name} di ${store.kabupaten}.`,
+    });
+
+    const slugBase =
+      title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '')
+        .slice(0, 64) || 'produk';
+    const slug = `${slugBase}-${randomBytes(4).toString('hex')}`;
+
+    const tiersJson =
+      typeof body.wholesale_tiers_json === 'string'
+        ? body.wholesale_tiers_json
+        : JSON.stringify(Array.isArray(body.wholesale_tiers) ? body.wholesale_tiers : []);
+    const variantsJson =
+      typeof body.variants_json === 'string'
+        ? body.variants_json
+        : JSON.stringify(Array.isArray(body.variants) ? body.variants : ['Standar']);
+
+    try {
+      const variants: unknown = JSON.parse(variantsJson);
+      const tiers: unknown = JSON.parse(tiersJson);
+      if (
+        !Array.isArray(variants) ||
+        !variants.length ||
+        variants.length > 20 ||
+        !variants.every((v) => typeof v === 'string' && v.trim().length > 0 && v.length <= 80) ||
+        !Array.isArray(tiers) ||
+        tiers.length !== parseWholesaleTiers(tiersJson).length
+      ) {
+        return failure('Varian atau harga grosir tidak valid.');
+      }
+    } catch {
+      return failure('Format varian atau harga grosir tidak valid.');
+    }
+
+    const res = db
+      .prepare(
+        `INSERT INTO products (
+          store_id, sku, title, slug, category, cultural_tag, price, original_price,
+          wholesale_tiers_json, stock, weight_gram, length_cm, width_cm, height_cm,
+          is_flash_sale, is_preorder, preorder_days, harvest_date, preorder_quota,
+          is_cod_supported, is_free_shipping, authenticity_claim, variants_json,
+          image_url, image_gradient, image_emoji, description, story_origin, rating, review_count
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`
+      )
+      .run(
+        store.id,
+        sku,
+        title,
+        slug,
+        category,
+        culturalTag,
+        price,
+        originalPrice,
+        tiersJson,
+        stock,
+        weightGram,
+        lengthCm,
+        widthCm,
+        heightCm,
+        isFlashSale ? 1 : 0,
+        isPreorder ? 1 : 0,
+        preorderDays,
+        harvestDate,
+        preorderQuota,
+        isCodSupported ? 1 : 0,
+        isFreeShipping ? 1 : 0,
+        authenticityClaim,
+        variantsJson,
+        imageUrl,
+        imageGradient,
+        imageEmoji,
+        description,
+        storyOrigin
+      );
+
+    return privateJson({ ok: true, productId: Number(res.lastInsertRowid) });
+  } catch (err) {
+    return handleRouteError(err, 'Gagal menyimpan produk baru.', 'product_create_failed');
+  }
 }

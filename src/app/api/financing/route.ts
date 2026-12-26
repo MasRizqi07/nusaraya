@@ -1,34 +1,63 @@
-import { authorize, failure, validBody } from '@/lib/access';
+import { randomBytes } from 'node:crypto';
 import { NextResponse } from 'next/server';
+import { authorize, failure } from '@/lib/access';
+import { demoMode } from '@/lib/auth';
+import {
+  FINANCING_SCHEMES,
+  resolveFinancingScheme,
+} from '@/lib/commerce-catalog';
 import { getDb, withTransaction } from '@/lib/db';
+import {
+  AppError,
+  asInt,
+  asOptionalString,
+  handleRouteError,
+  isPlainObject,
+  privateJson,
+} from '@/lib/validation';
 
 export const runtime = 'nodejs';
 
-function computeDynamicScore(store: any) {
+interface StoreRow {
+  id: number;
+  name: string;
+  total_sales_amount: number;
+  pos_sales_count: number;
+  rating: number;
+  cert_number: string | null;
+  credit_score: number;
+  used_credit: number;
+}
+
+function computeDynamicScore(store: StoreRow) {
   const salesPoints = Math.min(220, Math.floor((store.total_sales_amount || 0) / 350000));
   const posPoints = Math.min(130, (store.pos_sales_count || 0) * 1);
   const ratingPoints = Math.round(((store.rating || 4.5) - 4.0) * 120);
   const certPoints = store.cert_number ? 75 : 25;
-  const computed = Math.min(850, Math.max(480, 350 + salesPoints + posPoints + ratingPoints + certPoints));
+  const computed = Math.min(
+    850,
+    Math.max(480, 350 + salesPoints + posPoints + ratingPoints + certPoints)
+  );
+  const score = Math.max(store.credit_score || 0, computed);
 
   const tierLabel =
-    computed >= 780
-      ? 'A+ (Sangat Layak — Prioritas KUR Daerah & Talangan 0%)'
-      : computed >= 700
-      ? 'B+ (Layak — Akses Modal Produktif UMKM)'
-      : 'C (Berkembang — Tingkatkan Transaksi POS & Online)';
+    score >= 780
+      ? 'A+ (Sangat Layak: Prioritas KUR Daerah dan Talangan 0%)'
+      : score >= 700
+      ? 'B+ (Layak: Akses Modal Produktif UMKM)'
+      : 'C (Berkembang: Tingkatkan Transaksi POS dan Online)';
 
   const maxLimit =
-    computed >= 800
+    score >= 800
       ? 45000000
-      : computed >= 750
+      : score >= 750
       ? 30000000
-      : computed >= 700
+      : score >= 700
       ? 18000000
       : 8000000;
 
   return {
-    score: Math.max(store.credit_score || 0, computed),
+    score,
     tierLabel,
     maxLimit,
     availableLimit: Math.max(0, maxLimit - (store.used_credit || 0)),
@@ -45,16 +74,17 @@ export async function GET() {
   const actor = await authorize('seller');
   if (actor instanceof NextResponse) return actor;
   const db = getDb();
-  const userId = actor.userId;
-  const store =
-    db.prepare(`SELECT * FROM stores WHERE owner_id = ?`).get(userId);
+  const store = db
+    .prepare(`SELECT * FROM stores WHERE owner_id = ?`)
+    .get(actor.userId) as StoreRow | undefined;
+  if (!store) return failure('Toko tidak ditemukan.', 404);
 
   const scoring = computeDynamicScore(store);
   const loans = db
-    .prepare(`SELECT * FROM umkm_loans WHERE store_id = ? ORDER BY id DESC`)
+    .prepare(`SELECT * FROM umkm_loans WHERE store_id = ? ORDER BY id DESC LIMIT 50`)
     .all(store.id);
 
-  return NextResponse.json({ store, scoring, loans });
+  return privateJson({ store, scoring, loans, schemes: FINANCING_SCHEMES, demoMode });
 }
 
 export async function POST(req: Request) {
@@ -62,79 +92,106 @@ export async function POST(req: Request) {
   if (actor instanceof NextResponse) return actor;
   const userId = actor.userId;
   const body = await req.json().catch(() => null);
-  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
-
-  const amount = body.amount;
-  const tenorMonths = body.tenor_months;
-  if (!Number.isSafeInteger(amount) || amount < 500000 || !Number.isSafeInteger(tenorMonths) || tenorMonths < 1 || tenorMonths > 60) {
-    return failure('Nominal atau tenor tidak valid.');
-  }
-  const schemeName =
-    body.scheme_name || 'Talangan Modal Panen & Produksi UMKM (Bunga Mikro 0.5%/bln)';
+  if (!isPlainObject(body)) return failure('Isi permintaan tidak valid.');
 
   try {
-    const loan = withTransaction((db) => {
-      const store =
-        db.prepare(`SELECT * FROM stores WHERE owner_id = ?`).get(userId);
-      const scoring = computeDynamicScore(store);
+    const amount = asInt(body.amount, 'Nominal pengajuan', {
+      min: 500000,
+      max: 45000000,
+    });
+    const tenorMonths = asInt(body.tenor_months, 'Tenor bulan', { min: 1, max: 60 });
+    const schemeId = asOptionalString(body.scheme_id, 'Skema pembiayaan', { max: 40 });
+    const legacyName = asOptionalString(body.scheme_name, 'Nama skema', { max: 160 });
 
+    const scheme = resolveFinancingScheme(schemeId || undefined, legacyName || undefined);
+    if (!scheme) {
+      throw new AppError('Skema pembiayaan tidak tersedia.', 400);
+    }
+
+    const loan = withTransaction((db) => {
+      const store = db
+        .prepare(`SELECT * FROM stores WHERE owner_id = ?`)
+        .get(userId) as StoreRow | undefined;
+      if (!store) throw new AppError('Toko tidak ditemukan.', 404);
+
+      const scoring = computeDynamicScore(store);
+      if (scoring.score < scheme.minScore) {
+        throw new AppError(
+          `Skema "${scheme.label}" memerlukan skor kredit minimal ${scheme.minScore} (skor toko Anda: ${scoring.score}).`,
+          403
+        );
+      }
+      if (tenorMonths > scheme.maxTenorMonths) {
+        throw new AppError(
+          `Tenor maksimal untuk skema ini adalah ${scheme.maxTenorMonths} bulan.`,
+          400
+        );
+      }
       if (amount > scoring.availableLimit) {
-        throw new Error(
-          `Pengajuan melebihi sisa limit aktif Rp ${scoring.availableLimit.toLocaleString('id-ID')}.`
+        throw new AppError(
+          `Pengajuan melebihi sisa limit aktif Rp ${scoring.availableLimit.toLocaleString('id-ID')}.`,
+          400
         );
       }
 
-      const marginRate = schemeName.includes('0%') ? 0 : 0.005 * tenorMonths;
+      const marginRate = scheme.monthlyRate * tenorMonths;
       const totalRepay = Math.round(amount * (1 + marginRate));
       const monthlyInstallment = Math.round(totalRepay / tenorMonths);
+      const loanStatus = demoMode ? 'CAIR_AKTIF' : 'MENUNGGU_VERIFIKASI';
 
       const ins = db
         .prepare(
           `INSERT INTO umkm_loans (store_id, user_id, scheme_name, principal_amount, tenor_months, monthly_installment, credit_score_snapshot, status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'CAIR_AKTIF')`
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           store.id,
           userId,
-          schemeName,
+          scheme.label,
           amount,
           tenorMonths,
           monthlyInstallment,
-          scoring.score
+          scoring.score,
+          loanStatus
         );
 
       db.prepare(
         `UPDATE stores SET used_credit = used_credit + ?, credit_score = ?, credit_limit = ? WHERE id = ?`
       ).run(amount, scoring.score, scoring.maxLimit, store.id);
 
-      db.prepare(`UPDATE users SET nusapay_balance = nusapay_balance + ? WHERE id = ?`).run(
-        amount,
-        userId
-      );
+      const ref = `MODAL-${randomBytes(4).toString('hex').toUpperCase()}`;
 
-      const ref = `MODAL-${Date.now().toString().slice(-6)}`;
-      db.prepare(
-        `INSERT INTO wallet_transactions (user_id, tx_type, amount, title, reference_code)
-         VALUES (?, 'CREDIT', ?, ?, ?)`
-      ).run(userId, amount, `Pencairan ${schemeName} (${store.name})`, ref);
+      // Instant balance disbursement only occurs in local demo simulation mode.
+      if (demoMode) {
+        db.prepare(
+          `UPDATE users SET nusapay_balance = nusapay_balance + ? WHERE id = ?`
+        ).run(amount, userId);
 
-      db.prepare(
-        `INSERT INTO cashflow_ledger (store_id, entry_type, category, amount, note)
-         VALUES (?, 'IN', 'Pencairan Modal Kerja / KUR Daerah', ?, ?)`
-      ).run(store.id, amount, `${schemeName} — Tenor ${tenorMonths} Bulan`);
+        db.prepare(
+          `INSERT INTO wallet_transactions (user_id, tx_type, amount, title, reference_code)
+           VALUES (?, 'CREDIT', ?, ?, ?)`
+        ).run(userId, amount, `Pencairan ${scheme.label} (${store.name})`, ref);
+
+        db.prepare(
+          `INSERT INTO cashflow_ledger (store_id, entry_type, category, amount, note)
+           VALUES (?, 'IN', 'Pencairan Modal Kerja / KUR Daerah', ?, ?)`
+        ).run(store.id, amount, `${scheme.label}, Tenor ${tenorMonths} Bulan`);
+      }
 
       return {
         id: Number(ins.lastInsertRowid),
-        schemeName,
+        schemeId: scheme.id,
+        schemeName: scheme.label,
         amount,
         tenorMonths,
         monthlyInstallment,
+        status: loanStatus,
         reference: ref,
       };
     });
 
-    return NextResponse.json({ ok: true, loan });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || 'Gagal mengajukan modal' }, { status: 400 });
+    return privateJson({ ok: true, loan });
+  } catch (err) {
+    return handleRouteError(err, 'Pengajuan modal gagal diproses.', 'financing_post_failed');
   }
 }

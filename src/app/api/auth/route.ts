@@ -1,6 +1,5 @@
 import { hashPassword, verifyPassword } from '@/lib/password';
-import { failure, validBody } from '@/lib/access';
-import { NextResponse } from 'next/server';
+import { failure } from '@/lib/access';
 import { getDb, withTransaction } from '@/lib/db';
 import {
   clearSessionCookie,
@@ -8,8 +7,19 @@ import {
   getSessionUserId,
   setSessionCookie,
 } from '@/lib/auth';
+import {
+  asEnum,
+  asOptionalString,
+  asRequiredString,
+  checkRateLimit,
+  handleRouteError,
+  isPlainObject,
+  privateJson,
+} from '@/lib/validation';
 
 export const runtime = 'nodejs';
+
+const DEMO_ROLES = ['buyer', 'seller', 'mitra', 'admin'] as const;
 
 export async function GET() {
   const db = getDb();
@@ -38,13 +48,19 @@ export async function GET() {
     )
     .all(userId);
 
-  const store = db.prepare(`SELECT * FROM stores WHERE owner_id = ?`).get(userId) || null;
+  const store =
+    db
+      .prepare(
+        `SELECT id, owner_id, name, slug, badge, cert_number, cert_authority, island, province, kabupaten, hub_name, phone_wa, description, rating, is_verified
+         FROM stores WHERE owner_id = ?`
+      )
+      .get(userId) || null;
 
-  return NextResponse.json({
+  return privateJson({
     demoMode,
     user: user ?? null,
     cartCount: Number(cartCountRow?.cnt || 0),
-    wishlistIds: wishlistRows.map((r: any) => r.product_id),
+    wishlistIds: wishlistRows.map((r: { product_id: number }) => r.product_id),
     claimedVouchers,
     store,
   });
@@ -53,106 +69,172 @@ export async function GET() {
 export async function POST(req: Request) {
   const db = getDb();
   const body = await req.json().catch(() => null);
-  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
+  if (!isPlainObject(body)) return failure('Isi permintaan tidak valid.');
+
   const action = body.action;
+  const clientIp =
+    req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'local';
 
-  if (action === 'switch_demo') {
-    if (!demoMode) return failure('Mode demo tidak aktif.', 403);
-    const roleMap: Record<string, number> = {
-      buyer: 1,
-      seller: 2,
-      mitra: 3,
-      admin: 4,
-    };
-    if (!Object.hasOwn(roleMap, body.role)) return failure('Peran tidak valid.');
-    const targetId = roleMap[body.role];
-    await setSessionCookie(targetId);
-    const user = db
-      .prepare(
-        `SELECT id, name, email, role, phone_wa, kabupaten, province, island, address, nusapay_balance, nusa_coins FROM users WHERE id = ?`
-      )
-      .get(targetId);
-    return NextResponse.json({ ok: true, user });
-  }
-
-  if (action === 'login' || action === 'register') {
-    if (typeof body.email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email.trim()) ||
-      typeof body.password !== 'string' || !body.password || body.password.length > 256) {
-      return failure('Periksa email dan kata sandi.');
-    }
-    body.email = body.email.trim().toLowerCase();
-  }
-
-  if (action === 'login') {
-    const user = db.prepare(`SELECT * FROM users WHERE lower(email) = lower(?)`).get(body.email || '');
-    if (!user || (!demoMode && user.id <= 4) || !verifyPassword(body.password || '', user.password_hash)) {
-      return NextResponse.json({ error: 'Email atau password tidak sesuai.' }, { status: 401 });
-    }
-    await setSessionCookie(user.id);
-    return NextResponse.json({ ok: true, user: { id: user.id, name: user.name, role: user.role } });
-  }
-
-  if (action === 'register') {
-    const { name, email, password, role = 'buyer', kabupaten = 'Kab. Sleman', province = 'DI Yogyakarta', island = 'Jawa', phone_wa = '081200001111', storeName } = body;
-    if (!['buyer', 'seller'].includes(role) && !(demoMode && role === 'mitra')) return failure('Peran tidak tersedia.', 403);
-    if (typeof name !== 'string' || !name.trim() || password.length < 8) {
-      return NextResponse.json({ error: 'Isi nama dan gunakan minimal 8 karakter untuk kata sandi.' }, { status: 400 });
-    }
-    const passwordHash = hashPassword(password);
-    const newUserId = withTransaction(db => {
-      const existing = db.prepare(`SELECT id FROM users WHERE lower(email) = lower(?)`).get(email);
-      if (existing) {
-        return null;
-      }
-      const res = db
+  try {
+    if (action === 'switch_demo') {
+      if (!demoMode) return failure('Mode demo tidak aktif.', 403);
+      const role = asEnum(body.role, DEMO_ROLES, 'Peran demo');
+      const roleMap: Record<(typeof DEMO_ROLES)[number], number> = {
+        buyer: 1,
+        seller: 2,
+        mitra: 3,
+        admin: 4,
+      };
+      const targetId = roleMap[role];
+      await setSessionCookie(targetId);
+      const user = db
         .prepare(
-          `INSERT INTO users (name, email, password_hash, role, phone_wa, kabupaten, province, island, address, nusapay_balance, nusa_coins)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1000000, 5000)`
+          `SELECT id, name, email, role, phone_wa, kabupaten, province, island, address, nusapay_balance, nusa_coins FROM users WHERE id = ?`
         )
-        .run(name, email, passwordHash, role, phone_wa, kabupaten, province, island, `${kabupaten}, ${province}`);
-      const newUserId = Number(res.lastInsertRowid);
+        .get(targetId);
+      return privateJson({ ok: true, user });
+    }
 
-      if (role === 'seller') {
-        const sName = storeName || `UMKM ${name} ${kabupaten}`;
-        const slug = sName.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-' + newUserId;
-        db.prepare(
-          `INSERT INTO stores (owner_id, name, slug, badge, island, province, kabupaten, hub_name, phone_wa, description)
-           VALUES (?, ?, ?, 'UMKM', ?, ?, ?, ?, ?, ?)`
-        ).run(
-          newUserId,
-          sName,
-          slug,
-          island,
-          province,
-          kabupaten,
-          `Hub BUMDes ${kabupaten}`,
-          phone_wa,
-          `Toko UMKM asli daerah ${kabupaten}, ${province}.`
-        );
+    if (action === 'login') {
+      if (!checkRateLimit(`auth:login:${clientIp}`, 30, 60_000)) {
+        return failure('Terlalu banyak percobaan masuk. Coba lagi sebentar.', 429);
       }
-      return newUserId;
-    });
-    if (!newUserId) return failure('Email sudah terdaftar.', 409);
+      const email = asRequiredString(body.email, 'Email', { min: 5, max: 254 }).toLowerCase();
+      const password = asRequiredString(body.password, 'Kata sandi', { min: 1, max: 256 });
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return failure('Periksa format email dan kata sandi.');
+      }
 
-    await setSessionCookie(newUserId);
-    return NextResponse.json({ ok: true, userId: newUserId });
+      const user = db
+        .prepare(`SELECT id, name, role, password_hash FROM users WHERE lower(email) = ?`)
+        .get(email);
+      const passwordOk = await verifyPassword(password, user?.password_hash ?? null);
+      if (!user || (!demoMode && user.id <= 4) || !passwordOk) {
+        return failure('Email atau kata sandi tidak sesuai.', 401);
+      }
+      await setSessionCookie(user.id);
+      return privateJson({
+        ok: true,
+        user: { id: user.id, name: user.name, role: user.role },
+      });
+    }
+
+    if (action === 'register') {
+      if (!checkRateLimit(`auth:register:${clientIp}`, 20, 60_000)) {
+        return failure('Terlalu banyak permintaan pendaftaran. Coba lagi sebentar.', 429);
+      }
+      const email = asRequiredString(body.email, 'Email', { min: 5, max: 254 }).toLowerCase();
+      const password = asRequiredString(body.password, 'Kata sandi', { min: 8, max: 256 });
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return failure('Periksa format email Anda.');
+      }
+      const name = asRequiredString(body.name, 'Nama lengkap', { min: 2, max: 120 });
+      const role = asOptionalString(body.role, 'Peran', { max: 20, fallback: 'buyer' });
+      if (!['buyer', 'seller'].includes(role) && !(demoMode && role === 'mitra')) {
+        return failure('Peran akun tidak tersedia untuk pendaftaran mandiri.', 403);
+      }
+      const kabupaten = asOptionalString(body.kabupaten, 'Kabupaten/Kota', {
+        max: 120,
+        fallback: 'Kab. Sleman',
+      });
+      const province = asOptionalString(body.province, 'Provinsi', {
+        max: 120,
+        fallback: 'DI Yogyakarta',
+      });
+      const island = asOptionalString(body.island, 'Kepulauan', {
+        max: 60,
+        fallback: 'Jawa',
+      });
+      const phoneWa = asOptionalString(body.phone_wa, 'Nomor WhatsApp', {
+        max: 30,
+        fallback: '081200001111',
+      });
+      const storeName = asOptionalString(body.storeName, 'Nama toko', { max: 140 });
+
+      const passwordHash = await hashPassword(password);
+      const initialBalance = demoMode ? 1000000 : 0;
+      const initialCoins = demoMode ? 5000 : 0;
+
+      const newUserId = withTransaction((tx) => {
+        const existing = tx
+          .prepare(`SELECT id FROM users WHERE lower(email) = ?`)
+          .get(email);
+        if (existing) return null;
+
+        const res = tx
+          .prepare(
+            `INSERT INTO users (name, email, password_hash, role, phone_wa, kabupaten, province, island, address, nusapay_balance, nusa_coins)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            name,
+            email,
+            passwordHash,
+            role,
+            phoneWa,
+            kabupaten,
+            province,
+            island,
+            `${kabupaten}, ${province}`,
+            initialBalance,
+            initialCoins
+          );
+        const createdId = Number(res.lastInsertRowid);
+
+        if (role === 'seller') {
+          const sName = storeName || `UMKM ${name} ${kabupaten}`;
+          const slugBase =
+            sName
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/(^-|-$)/g, '') || 'toko';
+          const slug = `${slugBase}-${createdId}`;
+          tx.prepare(
+            `INSERT INTO stores (owner_id, name, slug, badge, island, province, kabupaten, hub_name, phone_wa, description)
+             VALUES (?, ?, ?, 'UMKM', ?, ?, ?, ?, ?, ?)`
+          ).run(
+            createdId,
+            sName,
+            slug,
+            island,
+            province,
+            kabupaten,
+            `Hub BUMDes ${kabupaten}`,
+            phoneWa,
+            `Toko UMKM asli daerah ${kabupaten}, ${province}.`
+          );
+        }
+        return createdId;
+      });
+      if (!newUserId) return failure('Email sudah terdaftar.', 409);
+
+      await setSessionCookie(newUserId);
+      return privateJson({ ok: true, userId: newUserId });
+    }
+
+    if (action === 'update_location') {
+      const userId = await getSessionUserId();
+      if (!userId) return failure('Masuk terlebih dahulu untuk mengubah lokasi.', 401);
+      const kabupaten = asRequiredString(body.kabupaten, 'Kabupaten/Kota', { max: 120 });
+      const province = asRequiredString(body.province, 'Provinsi', { max: 120 });
+      const island = asRequiredString(body.island, 'Kepulauan', { max: 60 });
+      const address = asOptionalString(body.address, 'Alamat', {
+        max: 400,
+        fallback: `${kabupaten}, ${province}`,
+      });
+      db.prepare(
+        `UPDATE users SET kabupaten = ?, province = ?, island = ?, address = ? WHERE id = ?`
+      ).run(kabupaten, province, island, address, userId);
+      return privateJson({ ok: true });
+    }
+
+    if (action === 'logout') {
+      await clearSessionCookie();
+      return privateJson({ ok: true });
+    }
+
+    return failure('Aksi autentikasi tidak dikenali.', 400);
+  } catch (error) {
+    return handleRouteError(error, 'Permintaan autentikasi gagal diproses.', 'auth_post_failed');
   }
-
-  if (action === 'update_location') {
-    const userId = await getSessionUserId();
-    if (!userId) return failure('Silakan masuk.', 401);
-    const { kabupaten, province, island, address } = body;
-    if (![kabupaten, province, island].every(x => typeof x === 'string' && x.trim())) return failure('Lokasi tidak valid.');
-    db.prepare(
-      `UPDATE users SET kabupaten = ?, province = ?, island = ?, address = COALESCE(?, address) WHERE id = ?`
-    ).run(kabupaten, province, island, address || `${kabupaten}, ${province}`, userId);
-    return NextResponse.json({ ok: true });
-  }
-
-  if (action === 'logout') {
-    await clearSessionCookie();
-    return NextResponse.json({ ok: true });
-  }
-
-  return NextResponse.json({ error: 'Action tidak dikenali' }, { status: 400 });
 }

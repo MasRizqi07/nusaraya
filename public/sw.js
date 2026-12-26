@@ -1,11 +1,11 @@
-const CACHE = 'nusaraya-offline-v2';
-const SHELL = ['/', '/nusa.svg', '/manifest.json'];
+const CACHE = 'nusaraya-offline-v3';
+const SHELL = ['/', '/nusa.svg', '/manifest.json', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(CACHE);
-      await cache.addAll(SHELL);
+      await Promise.allSettled(SHELL.map((url) => cache.add(url)));
       await self.skipWaiting();
     })()
   );
@@ -14,7 +14,12 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
-      await caches.delete('nusaraya-offline-v1');
+      const keys = await caches.keys();
+      await Promise.all(
+        keys
+          .filter((key) => key.startsWith('nusaraya-offline-') && key !== CACHE)
+          .map((key) => caches.delete(key))
+      );
       await self.clients.claim();
     })()
   );
@@ -29,7 +34,11 @@ self.addEventListener('message', (event) => {
         /^\/_next\/static\/[\w./%\[\]-]+\.(css|js)$/.test(path) &&
         !path.includes('..'))
   );
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(files)));
+  event.waitUntil(
+    caches
+      .open(CACHE)
+      .then((cache) => Promise.allSettled(files.map((file) => cache.add(file))))
+  );
 });
 
 self.addEventListener('fetch', (event) => {
@@ -42,7 +51,9 @@ self.addEventListener('fetch', (event) => {
   const asset =
     pathname.startsWith('/_next/static/') ||
     pathname.startsWith('/catalog/') ||
-    ['/nusa.svg', '/manifest.json', '/terraces.webp'].includes(pathname);
+    ['/nusa.svg', '/manifest.json', '/terraces.webp', '/icon-192.png', '/icon-512.png'].includes(
+      pathname
+    );
   if (!home && !asset) return;
 
   const response = (async () => {

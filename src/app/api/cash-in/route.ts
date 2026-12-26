@@ -1,9 +1,23 @@
-import { authorize, failure, validBody } from '@/lib/access';
+import { randomBytes } from 'node:crypto';
 import { NextResponse } from 'next/server';
+import { authorize, failure } from '@/lib/access';
+import { demoMode } from '@/lib/auth';
 import { getDb, withTransaction } from '@/lib/db';
+import {
+  AppError,
+  asRequiredString,
+  handleRouteError,
+  isPlainObject,
+  privateJson,
+} from '@/lib/validation';
 import { dispatchWhatsAppNotification } from '@/lib/whatsapp';
 
 export const runtime = 'nodejs';
+
+function maskCashCode(code: string | null): string {
+  if (!code || code.length < 4) return '********';
+  return `${code.slice(0, 2)}****${code.slice(-2)}`;
+}
 
 export async function GET(req: Request) {
   const actor = await authorize('mitra');
@@ -13,32 +27,46 @@ export async function GET(req: Request) {
   const code = (searchParams.get('code') || '').trim().toUpperCase();
 
   if (code) {
+    if (!/^[A-Z0-9]{6,16}$/.test(code)) {
+      return failure('Format kode setor tunai tidak valid.', 400);
+    }
     const order = db
       .prepare(
-        `SELECT o.*, u.name as buyer_name, u.phone_wa as buyer_phone,
-                s.name as store_name, s.phone_wa as store_phone_wa
+        `SELECT o.id, o.order_code, o.grand_total, o.payment_status, o.cash_agent_code, o.created_at,
+                u.name as buyer_name, u.kabupaten as buyer_kabupaten,
+                s.name as store_name
          FROM orders o
          JOIN users u ON u.id = o.buyer_id
          JOIN stores s ON s.id = o.store_id
-         WHERE upper(o.cash_agent_code) = ?`
+         WHERE o.cash_agent_code = ?`
       )
       .get(code);
-    return NextResponse.json({ order: order || null });
+    return privateJson({ order: order || null });
   }
 
-  const pendingOrders = db
+  const rows = db
     .prepare(
-      `SELECT o.*, u.name as buyer_name, u.kabupaten as buyer_kabupaten,
-              s.name as store_name, s.phone_wa as store_phone_wa
+      `SELECT o.id, o.order_code, o.grand_total, o.payment_status, o.cash_agent_code, o.created_at,
+              u.name as buyer_name, u.kabupaten as buyer_kabupaten,
+              s.name as store_name
        FROM orders o
        JOIN users u ON u.id = o.buyer_id
        JOIN stores s ON s.id = o.store_id
        WHERE o.payment_status = 'WAITING_AGENT_CASH'
-       ORDER BY o.id DESC`
+       ORDER BY o.id DESC LIMIT 50`
     )
-    .all();
+    .all() as Array<Record<string, unknown>>;
 
-  return NextResponse.json({ pendingOrders });
+  const pendingOrders = rows.map((row) => ({
+    ...row,
+    // Outside demoMode, mask secret 8-digit cash codes in bulk list so agents must enter the customer's code.
+    cash_agent_code: demoMode
+      ? row.cash_agent_code
+      : maskCashCode(String(row.cash_agent_code || '')),
+    code_masked: !demoMode,
+  }));
+
+  return privateJson({ pendingOrders, demoMode });
 }
 
 export async function POST(req: Request) {
@@ -46,14 +74,14 @@ export async function POST(req: Request) {
   if (actor instanceof NextResponse) return actor;
   const mitraUserId = actor.userId;
   const body = await req.json().catch(() => null);
-  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
-  const cashCode = (body.cash_agent_code || '').trim().toUpperCase();
-
-  if (!cashCode) {
-    return NextResponse.json({ error: 'Masukkan Kode Setor Tunai 8-digit.' }, { status: 400 });
-  }
+  if (!isPlainObject(body)) return failure('Isi permintaan tidak valid.');
 
   try {
+    const cashCode = asRequiredString(body.cash_agent_code, 'Kode setor tunai', {
+      min: 6,
+      max: 16,
+    }).toUpperCase();
+
     const settled = withTransaction((db) => {
       const order = db
         .prepare(
@@ -61,23 +89,26 @@ export async function POST(req: Request) {
            FROM orders o
            JOIN users u ON u.id = o.buyer_id
            JOIN stores s ON s.id = o.store_id
-           WHERE upper(o.cash_agent_code) = ?`
+           WHERE o.cash_agent_code = ?`
         )
         .get(cashCode);
 
       if (!order) {
-        throw new Error(`Kode Setor Tunai "${cashCode}" tidak ditemukan.`);
+        throw new AppError(`Kode setor tunai "${cashCode}" tidak ditemukan.`, 404);
       }
       if (order.payment_status !== 'WAITING_AGENT_CASH') {
-        throw new Error(`Kode "${cashCode}" sudah dilunasi sebelumnya.`);
+        throw new AppError(`Kode "${cashCode}" sudah dilunasi sebelumnya.`, 400);
       }
 
       const mitra = db.prepare(`SELECT * FROM users WHERE id = ?`).get(mitraUserId);
-      const agentCommission = 2500;
+      const agentCommission = Math.min(2500, Math.floor(order.grand_total * 0.25));
       const netDepositDeduction = Math.max(0, order.grand_total - agentCommission);
 
       if (!mitra || mitra.nusapay_balance < netDepositDeduction) {
-        throw new Error('Saldo Deposit Loket Mitra/BUMDes tidak cukup untuk meneruskan setoran tunai.');
+        throw new AppError(
+          'Saldo deposit Loket Mitra / BUMDes tidak cukup untuk meneruskan setoran tunai.',
+          400
+        );
       }
 
       db.prepare(`UPDATE users SET nusapay_balance = nusapay_balance - ? WHERE id = ?`).run(
@@ -91,11 +122,11 @@ export async function POST(req: Request) {
       ).run(
         mitraUserId,
         netDepositDeduction,
-        `Loket Cash-In Pesanan ${order.order_code} (Komisi Agen +Rp 2.500)`,
+        `Loket Cash-In Pesanan ${order.order_code} (Komisi Agen +Rp ${agentCommission.toLocaleString('id-ID')})`,
         cashCode
       );
 
-      const trackingNumber = `RESI-AGEN-${Date.now().toString().slice(-6)}`;
+      const trackingNumber = `RESI-AGEN-${randomBytes(3).toString('hex').toUpperCase()}`;
       db.prepare(
         `UPDATE orders
          SET payment_status = 'PAID',
@@ -111,7 +142,7 @@ export async function POST(req: Request) {
       ).run(
         order.id,
         'Setoran Tunai Diterima di Loket Agen / BUMDes',
-        `Uang tunai sebesar Rp ${order.grand_total.toLocaleString('id-ID')} diterima oleh ${mitra.name}. Pesanan resmi LUNAS & diteruskan ke UMKM!`
+        `Uang tunai sebesar Rp ${order.grand_total.toLocaleString('id-ID')} diterima oleh ${mitra.name}. Pesanan berstatus lunas dan diteruskan ke UMKM.`
       );
 
       return {
@@ -134,11 +165,15 @@ export async function POST(req: Request) {
       recipientPhone: settled.storePhoneWa,
       recipientName: settled.storeName,
       eventType: 'CASH_IN_SETTLED',
-      message: `*[NUSARAYA - SETOR TUNai AGEN LUNAS]* ✅\nPesanan *${settled.orderCode}* dari *${settled.buyerName}* sebesar *Rp ${settled.amountCollected.toLocaleString('id-ID')}* telah dibayar TUNAI melalui Loket Mitra Warung/BUMDes (Kode: ${settled.cashCode}). Silakan segera kemas pesanan!`,
+      message: `*[NUSARAYA - SETOR TUNAI AGEN LUNAS]*\nPesanan *${settled.orderCode}* dari *${settled.buyerName}* sebesar *Rp ${settled.amountCollected.toLocaleString('id-ID')}* telah dibayar tunai melalui Loket Mitra Warung / BUMDes (Kode: ${settled.cashCode}). Silakan kemas pesanan.`,
     }).catch(() => console.error('cash_in_outbox_failed', { orderId: settled.orderId }));
 
-    return NextResponse.json({ ok: true, settled });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || 'Gagal konfirmasi setoran tunai' }, { status: 400 });
+    return privateJson({ ok: true, settled });
+  } catch (err) {
+    return handleRouteError(
+      err,
+      'Gagal mengonfirmasi setoran tunai.',
+      'cash_in_post_failed'
+    );
   }
 }

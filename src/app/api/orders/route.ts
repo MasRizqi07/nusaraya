@@ -1,14 +1,26 @@
-import { demoMode } from '@/lib/auth';
-import { authorize, failure, validBody } from '@/lib/access';
-import { randomInt, randomUUID } from 'node:crypto';
-import { allocateRupiah, calculateDiscount } from '@/lib/checkout';
+import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { NextResponse } from 'next/server';
+import { authorize, failure } from '@/lib/access';
+import { demoMode } from '@/lib/auth';
+import { allocateRupiah, calculateDiscount } from '@/lib/checkout';
 import { getDb, withTransaction } from '@/lib/db';
 import { resolveUnitPrice } from '@/lib/pricing';
 import { calculateSmartShippingOptions, calculateVolumetricGram } from '@/lib/shipping';
+import {
+  AppError,
+  asEnum,
+  asOptionalBool,
+  asOptionalInt,
+  asOptionalString,
+  handleRouteError,
+  isPlainObject,
+  privateJson,
+} from '@/lib/validation';
 import { dispatchWhatsAppNotification, formatOrderWhatsAppMessage } from '@/lib/whatsapp';
 
 export const runtime = 'nodejs';
+
+const PAYMENT_METHODS = ['NusaPay', 'TUNAI_AGEN', 'QRIS', 'VA_BANK', 'COD'] as const;
 
 interface OrderLine {
   id: number;
@@ -44,12 +56,20 @@ export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const scope = searchParams.get('scope') || 'buyer';
 
-  if (scope === 'seller' && (actor.role !== 'seller' || !actor.storeId)) return failure('Akses ditolak.', 403);
-  if (scope === 'admin' && actor.role !== 'admin') return failure('Akses ditolak.', 403);
-  if (!['buyer', 'seller', 'admin'].includes(scope)) return failure('Lingkup tidak valid.');
+  if (scope === 'seller' && (actor.role !== 'seller' || !actor.storeId)) {
+    return failure('Akses ditolak.', 403);
+  }
+  if (scope === 'admin' && actor.role !== 'admin') {
+    return failure('Akses ditolak.', 403);
+  }
+  if (!['buyer', 'seller', 'admin'].includes(scope)) {
+    return failure('Lingkup pesanan tidak valid.');
+  }
+
   const pageSize = 10;
   let nextCursor: number | null = null;
   let orderRows: (Record<string, unknown> & { id: number })[] = [];
+
   if (scope === 'seller') {
     orderRows = db
       .prepare(
@@ -59,7 +79,7 @@ export async function GET(req: Request) {
          JOIN stores s ON s.id = o.store_id
          JOIN users u ON u.id = o.buyer_id
          WHERE o.store_id = ?
-         ORDER BY o.id DESC`
+         ORDER BY o.id DESC LIMIT 100`
       )
       .all(actor.storeId);
   } else if (scope === 'admin') {
@@ -95,10 +115,14 @@ export async function GET(req: Request) {
     }
   }
 
-  const ids = JSON.stringify(orderRows.map(order => order.id));
+  const ids = JSON.stringify(orderRows.map((order) => order.id));
   function byOrder(table: 'order_items' | 'order_timelines') {
     const grouped = new Map<number, Record<string, unknown>[]>();
-    const rows = db.prepare(`SELECT * FROM ${table} WHERE order_id IN (SELECT value FROM json_each(?)) ORDER BY order_id, id`).all(ids);
+    const rows = db
+      .prepare(
+        `SELECT * FROM ${table} WHERE order_id IN (SELECT value FROM json_each(?)) ORDER BY order_id, id`
+      )
+      .all(ids);
     for (const row of rows) {
       const group = grouped.get(row.order_id) ?? [];
       group.push(row);
@@ -106,13 +130,16 @@ export async function GET(req: Request) {
     }
     return grouped;
   }
+
   const items = byOrder('order_items');
   const timelines = byOrder('order_timelines');
-  const orders = orderRows.map(order => ({
-    ...order, items: items.get(order.id) ?? [], timelines: timelines.get(order.id) ?? [],
+  const orders = orderRows.map((order) => ({
+    ...order,
+    items: items.get(order.id) ?? [],
+    timelines: timelines.get(order.id) ?? [],
   }));
 
-  return NextResponse.json({ orders, nextCursor }, { headers: { 'Cache-Control': 'private, no-store' } });
+  return privateJson({ orders, nextCursor });
 }
 
 export async function POST(req: Request) {
@@ -120,26 +147,58 @@ export async function POST(req: Request) {
   if (actor instanceof NextResponse) return actor;
   const userId = actor.userId;
   const body = await req.json().catch(() => null);
-  if (!validBody(body)) return failure('Isi permintaan tidak valid.');
-
-  if (body.payment_method !== undefined && !['NusaPay', 'TUNAI_AGEN', 'QRIS', 'VA_BANK', 'COD'].includes(body.payment_method)) return failure('Metode pembayaran tidak valid.');
-  if (body.use_coins !== undefined && typeof body.use_coins !== 'boolean') return failure('Pilihan koin tidak valid.');
-  const courierSelections: Record<string, string> = body.courier_selections || {};
-  const voucherCode = (body.voucher_code || '').trim().toUpperCase();
-  const useCoins = Boolean(body.use_coins);
-  const paymentMethod = body.payment_method || 'NusaPay';
-  const paymentChannelDetail = body.payment_channel_detail || paymentMethod;
+  if (!isPlainObject(body)) return failure('Isi permintaan tidak valid.');
 
   try {
+    const paymentMethod = asEnum(
+      body.payment_method,
+      PAYMENT_METHODS,
+      'Metode pembayaran',
+      'NusaPay'
+    );
+    const useCoins = asOptionalBool(body.use_coins, 'Pilihan koin', false);
+    const voucherCode = asOptionalString(body.voucher_code, 'Kode voucher', {
+      max: 64,
+    }).toUpperCase();
+    const paymentChannelDetail = asOptionalString(
+      body.payment_channel_detail,
+      'Kanal pembayaran',
+      { max: 160, fallback: paymentMethod }
+    );
+    const shippingAddressInput = asOptionalString(
+      body.shipping_address,
+      'Alamat pengiriman',
+      { max: 500 }
+    );
+    const expectedTotal =
+      body.expected_total !== undefined
+        ? asOptionalInt(body.expected_total, 'Perkiraan total', 0, {
+            min: 0,
+            max: 1_000_000_000,
+          })
+        : undefined;
+
+    const courierSelections: Record<string, string> = {};
+    if (body.courier_selections !== undefined && body.courier_selections !== null) {
+      if (!isPlainObject(body.courier_selections)) {
+        throw new AppError('Pilihan layanan pengiriman tidak valid.', 400);
+      }
+      for (const [k, v] of Object.entries(body.courier_selections)) {
+        if (!/^\d+$/.test(k) || typeof v !== 'string' || v.length > 120) {
+          throw new AppError('Pilihan layanan pengiriman tidak valid.', 400);
+        }
+        courierSelections[k] = v;
+      }
+    }
+
     const pendingWaPayloads: Parameters<typeof dispatchWhatsAppNotification>[1][] = [];
 
     const createdOrders = withTransaction((db) => {
       const buyer = db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId);
-      if (!buyer) throw new Error('User tidak ditemukan.');
+      if (!buyer) throw new AppError('Akun pembeli tidak ditemukan.', 404);
 
       const shippingAddress =
-        (body.shipping_address || '').trim() ||
-        `${buyer.address} (${buyer.kabupaten}, ${buyer.province})`;
+        shippingAddressInput || `${buyer.address} (${buyer.kabupaten}, ${buyer.province})`;
 
       const cartRows: OrderLine[] = db
         .prepare(
@@ -156,24 +215,30 @@ export async function POST(req: Request) {
         .all(userId);
 
       if (!cartRows.length) {
-        throw new Error('Tidak ada produk terpilih di keranjang.');
+        throw new AppError('Tidak ada produk terpilih di keranjang.', 400);
       }
 
-      // Group cart items by store
       const storeGroups = new Map<number, OrderLine[]>();
       for (const r of cartRows) {
-        if (!demoMode && (r.store_owner_id === null || r.store_owner_id <= 4)) throw new Error('Toko contoh hanya menerima pesanan dalam mode demo.');
-        if (r.store_owner_id === userId) throw new Error('Kamu tidak dapat membeli produk dari toko sendiri.');
-        if (paymentMethod === 'COD' && !r.is_cod_supported) throw new Error('Produk ini tidak mendukung COD.');
-        if (!Number.isSafeInteger(r.qty) || r.qty < 1) throw new Error('Jumlah produk tidak valid.');
+        if (!demoMode && (r.store_owner_id === null || r.store_owner_id <= 4)) {
+          throw new AppError('Toko contoh hanya menerima pesanan dalam mode demo.', 400);
+        }
+        if (r.store_owner_id === userId) {
+          throw new AppError('Anda tidak dapat membeli produk dari toko sendiri.', 400);
+        }
+        if (paymentMethod === 'COD' && !r.is_cod_supported) {
+          throw new AppError('Salah satu produk tidak mendukung COD.', 400);
+        }
+        if (!Number.isSafeInteger(r.qty) || r.qty < 1) {
+          throw new AppError('Jumlah produk tidak valid.', 400);
+        }
         if (r.stock < r.qty) {
-          throw new Error(`Stok "${r.title}" tidak cukup (tersisa ${r.stock}).`);
+          throw new AppError(`Stok "${r.title}" tidak cukup (tersisa ${r.stock}).`, 409);
         }
         if (!storeGroups.has(r.store_id)) storeGroups.set(r.store_id, []);
         storeGroups.get(r.store_id)!.push(r);
       }
 
-      // Calculate totals per store
       let combinedSubtotal = 0;
       let combinedShipping = 0;
       const preparedStores = [];
@@ -211,7 +276,9 @@ export async function POST(req: Request) {
           analysis.options.find((o) => o.isRecommended) ||
           analysis.options[0];
 
-        if (chosenOptId && chosenOpt.id !== chosenOptId) throw new Error('Pilih ulang layanan pengiriman.');
+        if (!chosenOpt || (chosenOptId && chosenOpt.id !== chosenOptId)) {
+          throw new AppError('Pilih ulang layanan pengiriman yang tersedia.', 400);
+        }
         combinedSubtotal += storeSubtotal;
         combinedShipping += chosenOpt.cost;
 
@@ -226,29 +293,37 @@ export async function POST(req: Request) {
         });
       }
 
-      const voucher = voucherCode ? db.prepare(
-        `SELECT v.*, uv.is_used FROM vouchers v JOIN user_vouchers uv ON uv.voucher_id = v.id
-         WHERE uv.user_id = ? AND v.code = ?`
-      ).get(userId, voucherCode) : undefined;
+      const voucher = voucherCode
+        ? db
+            .prepare(
+              `SELECT v.*, uv.is_used FROM vouchers v JOIN user_vouchers uv ON uv.voucher_id = v.id
+               WHERE uv.user_id = ? AND v.code = ?`
+            )
+            .get(userId, voucherCode)
+        : undefined;
       const totalDiscount = calculateDiscount(voucher, combinedSubtotal, combinedShipping);
-      if (voucherCode && !totalDiscount) throw new Error('Voucher belum diklaim, telah dipakai, habis, atau minimum belanja belum tercapai.');
+      if (voucherCode && !totalDiscount) {
+        throw new AppError(
+          'Voucher belum diklaim, telah dipakai, habis, atau minimum belanja belum tercapai.',
+          400
+        );
+      }
 
-      // Apply Koin Nusa (up to 25% of remaining payable)
       const afterDiscount = Math.max(0, combinedSubtotal + combinedShipping - totalDiscount);
       const maxCoinsUsable = Math.min(buyer.nusa_coins, Math.floor(afterDiscount * 0.25));
       const totalCoinsUsed = useCoins ? maxCoinsUsable : 0;
       const finalPayable = Math.max(0, afterDiscount - totalCoinsUsed);
 
-      if (body.expected_total !== undefined && body.expected_total !== finalPayable) {
-        throw new Error('Total berubah. Muat ulang keranjang dan periksa tagihan.');
+      if (expectedTotal !== undefined && expectedTotal !== finalPayable) {
+        throw new AppError('Total berubah. Muat ulang keranjang dan periksa tagihan.', 400);
       }
       if (paymentMethod === 'NusaPay' && buyer.nusapay_balance < finalPayable) {
-        throw new Error(
-          `Saldo NusaPay tidak cukup (Saldo: Rp ${buyer.nusapay_balance.toLocaleString('id-ID')}, Tagihan: Rp ${finalPayable.toLocaleString('id-ID')}). Silakan Top-Up atau pilih metode Bayar Tunai di Agen / QRIS / VA.`
+        throw new AppError(
+          `Saldo NusaPay tidak cukup (Saldo: Rp ${buyer.nusapay_balance.toLocaleString('id-ID')}, Tagihan: Rp ${finalPayable.toLocaleString('id-ID')}).`,
+          400
         );
       }
 
-      // Deduct NusaPay & Coins
       if (paymentMethod === 'NusaPay' && finalPayable > 0) {
         db.prepare(`UPDATE users SET nusapay_balance = nusapay_balance - ? WHERE id = ?`).run(
           finalPayable,
@@ -261,7 +336,7 @@ export async function POST(req: Request) {
           userId,
           finalPayable,
           `Pembayaran Belanja (${preparedStores.length} Toko UMKM)`,
-          `PAY-${Date.now().toString().slice(-6)}`
+          `PAY-${randomBytes(4).toString('hex').toUpperCase()}`
         );
       }
 
@@ -273,15 +348,23 @@ export async function POST(req: Request) {
       }
 
       if (voucher) {
-        db.prepare('UPDATE user_vouchers SET is_used = 1 WHERE user_id = ? AND voucher_id = ?').run(userId, voucher.id);
+        db.prepare(
+          'UPDATE user_vouchers SET is_used = 1 WHERE user_id = ? AND voucher_id = ?'
+        ).run(userId, voucher.id);
         db.prepare('UPDATE vouchers SET quota = quota - 1 WHERE id = ?').run(voucher.id);
       }
 
-      const discounts = allocateRupiah(totalDiscount, preparedStores.map(store =>
-        voucher?.discount_type === 'SHIPPING' ? store.chosenOpt.cost : store.storeSubtotal
-      ));
-      const balances = preparedStores.map((store, i) => store.storeSubtotal + store.chosenOpt.cost - discounts[i]);
+      const discounts = allocateRupiah(
+        totalDiscount,
+        preparedStores.map((store) =>
+          voucher?.discount_type === 'SHIPPING' ? store.chosenOpt.cost : store.storeSubtotal
+        )
+      );
+      const balances = preparedStores.map(
+        (store, i) => store.storeSubtotal + store.chosenOpt.cost - discounts[i]
+      );
       const coins = allocateRupiah(totalCoinsUsed, balances);
+
       const results = preparedStores.map((ps, idx) => {
         const storeDiscount = discounts[idx];
         const storeCoins = coins[idx];
@@ -289,22 +372,32 @@ export async function POST(req: Request) {
         const orderCode = 'NR-' + randomUUID().toUpperCase();
         const isAgentCash = paymentMethod === 'TUNAI_AGEN';
         const isCod = paymentMethod === 'COD';
+        // Outside demoMode, QRIS and VA_BANK require external settlement before fulfillment.
+        const requiresExternalSettlement =
+          !demoMode && (paymentMethod === 'QRIS' || paymentMethod === 'VA_BANK');
+
         let cashAgentCode: string | null = null;
         if (isAgentCash) {
           do {
             cashAgentCode = String(randomInt(10000000, 100000000));
-          } while (db.prepare('SELECT 1 FROM orders WHERE cash_agent_code = ?').get(cashAgentCode));
+          } while (
+            db.prepare('SELECT 1 FROM orders WHERE cash_agent_code = ?').get(cashAgentCode)
+          );
         }
 
         const paymentStatus = isAgentCash
           ? 'WAITING_AGENT_CASH'
+          : requiresExternalSettlement
+          ? 'WAITING_PAYMENT'
           : isCod
           ? 'COD_BAYAR_DI_TEMPAT'
           : 'PAID';
-        const orderStatus = isAgentCash ? 'MENUNGGU_BAYAR' : 'DIPROSES';
-        const trackingNumber = isAgentCash
-          ? null
-          : `RESI-${ps.chosenOpt.category.slice(0, 4).toUpperCase()}-${Date.now().toString().slice(-6)}`;
+        const orderStatus =
+          isAgentCash || requiresExternalSettlement ? 'MENUNGGU_BAYAR' : 'DIPROSES';
+        const trackingNumber =
+          isAgentCash || requiresExternalSettlement
+            ? null
+            : `RESI-${ps.chosenOpt.category.slice(0, 4).toUpperCase()}-${randomBytes(3).toString('hex').toUpperCase()}`;
 
         const orderRes = db
           .prepare(
@@ -357,37 +450,43 @@ export async function POST(req: Request) {
             item.is_preorder ? 1 : 0
           );
 
-          // Deduct stock & preorder quota
-          const stock = db.prepare(
-            `UPDATE products
-             SET stock = stock - ?,
-                 sold_count = sold_count + ?,
-                 preorder_quota = CASE WHEN is_preorder = 1 AND preorder_quota >= ? THEN preorder_quota - ? ELSE preorder_quota END
-             WHERE id = ? AND stock >= ? AND (is_preorder = 0 OR preorder_quota >= ?)`
-          ).run(item.qty, item.qty, item.qty, item.qty, item.id, item.qty, item.qty);
-          if (!stock.changes) throw new Error('Stok atau kuota pre-order tidak cukup.');
+          const stock = db
+            .prepare(
+              `UPDATE products
+               SET stock = stock - ?,
+                   sold_count = sold_count + ?,
+                   preorder_quota = CASE WHEN is_preorder = 1 AND preorder_quota >= ? THEN preorder_quota - ? ELSE preorder_quota END
+               WHERE id = ? AND stock >= ? AND (is_preorder = 0 OR preorder_quota >= ?)`
+            )
+            .run(item.qty, item.qty, item.qty, item.qty, item.id, item.qty, item.qty);
+          if (!stock.changes) {
+            throw new AppError('Stok atau kuota pre-order tidak cukup.', 409);
+          }
 
-          // Clear item from cart
           db.prepare(`DELETE FROM cart_items WHERE id = ?`).run(item.cart_id);
         }
 
         const timelineTitle = isAgentCash
           ? `Menunggu Setor Tunai di Agen / BUMDes (Kode: ${cashAgentCode})`
-          : `Pesanan Dibuat & Terverifikasi (${paymentChannelDetail})`;
+          : requiresExternalSettlement
+          ? `Menunggu Verifikasi Pembayaran (${paymentChannelDetail})`
+          : `Pesanan Dibuat (${paymentChannelDetail})`;
         const timelineDesc = isAgentCash
           ? `Tunjukkan kode ${cashAgentCode} dan uang tunai Rp ${storeGrandTotal.toLocaleString('id-ID')} di Loket Mitra Warung / BUMDes terdekat.`
+          : requiresExternalSettlement
+          ? `Selesaikan pembayaran melalui ${paymentChannelDetail}. Pesanan diproses setelah konfirmasi pembayaran terverifikasi.`
           : ps.chosenOpt.driverName
-          ? `Kurir Lokal Desa ditugaskan: ${ps.chosenOpt.driverName}. Penjual sedang menyiapkan barang.`
+          ? `Kurir lokal ditugaskan: ${ps.chosenOpt.driverName}. Penjual sedang menyiapkan barang.`
           : ps.chosenOpt.hubName
-          ? `Pesanan akan dikonsolidasikan melalui ${ps.chosenOpt.hubName} (Hemat Ongkir 40%).`
-          : `Pembayaran aman di Rekening Bersama NusaRaya. Pesanan diteruskan ke penjual.`;
+          ? `Pesanan akan dikonsolidasikan melalui ${ps.chosenOpt.hubName}.`
+          : `Pesanan diteruskan ke penjual untuk pengemasan.`;
 
         db.prepare(
           `INSERT INTO order_timelines (order_id, status_label, description) VALUES (?, ?, ?)`
         ).run(newOrderId, timelineTitle, timelineDesc);
 
         const itemsSummary = ps.resolvedItems
-          .map(i => `${i.qty}x ${i.title} (${i.variant})`)
+          .map((i) => `${i.qty}x ${i.title} (${i.variant})`)
           .join(', ');
 
         pendingWaPayloads.push({
@@ -395,7 +494,11 @@ export async function POST(req: Request) {
           orderCode,
           recipientPhone: ps.storePhoneWa,
           recipientName: ps.storeName,
-          eventType: isAgentCash ? 'ORDER_WAITING_CASH_AGENT' : 'NEW_PAID_ORDER',
+          eventType: isAgentCash
+            ? 'ORDER_WAITING_CASH_AGENT'
+            : requiresExternalSettlement
+            ? 'ORDER_WAITING_PAYMENT'
+            : 'NEW_PAID_ORDER',
           message: formatOrderWhatsAppMessage({
             orderCode,
             storeName: ps.storeName,
@@ -418,6 +521,7 @@ export async function POST(req: Request) {
           coinsUsed: storeCoins,
           paymentMethod,
           paymentStatus,
+          orderStatus,
           cashAgentCode,
           courierName: ps.chosenOpt.name,
         };
@@ -426,24 +530,30 @@ export async function POST(req: Request) {
       return results;
     });
 
-    // Dispatch Multi-Channel WhatsApp notifications
     const db = getDb();
     const waDispatches = [];
-    const sent = await Promise.allSettled(pendingWaPayloads.map(payload => dispatchWhatsAppNotification(db, payload)));
+    const sent = await Promise.allSettled(
+      pendingWaPayloads.map((payload) => dispatchWhatsAppNotification(db, payload))
+    );
     for (const [i, result] of sent.entries()) {
       const wp = pendingWaPayloads[i];
-      if (result.status === 'fulfilled') waDispatches.push({ orderCode: wp.orderCode, storeName: wp.recipientName, ...result.value });
-      else console.error('whatsapp_outbox_failed', { orderCode: wp.orderCode });
+      if (result.status === 'fulfilled') {
+        waDispatches.push({
+          orderCode: wp.orderCode,
+          storeName: wp.recipientName,
+          ...result.value,
+        });
+      } else {
+        console.error('whatsapp_outbox_failed', { orderCode: wp.orderCode });
+      }
     }
 
-    return NextResponse.json({
+    return privateJson({
       ok: true,
       orders: createdOrders,
       whatsappNotifications: waDispatches,
     });
   } catch (error) {
-    if (error instanceof Error && !('code' in error)) return failure(error.message);
-    console.error('checkout_failed', { userId });
-    return failure('Checkout gagal diproses.', 500);
+    return handleRouteError(error, 'Checkout gagal diproses.', 'checkout_failed');
   }
 }

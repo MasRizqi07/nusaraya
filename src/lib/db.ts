@@ -350,10 +350,24 @@ function initSchema(db: any) {
 
     CREATE INDEX IF NOT EXISTS orders_buyer ON orders(buyer_id, id);
     CREATE INDEX IF NOT EXISTS orders_store ON orders(store_id, id);
+    CREATE INDEX IF NOT EXISTS orders_payment_status ON orders(payment_status, id);
     CREATE INDEX IF NOT EXISTS items_order ON order_items(order_id);
     CREATE INDEX IF NOT EXISTS timeline_order ON order_timelines(order_id, id);
     CREATE INDEX IF NOT EXISTS cash_reference ON orders(cash_agent_code);
     CREATE INDEX IF NOT EXISTS products_store ON products(store_id);
+    CREATE INDEX IF NOT EXISTS stores_owner ON stores(owner_id);
+    CREATE INDEX IF NOT EXISTS pos_store ON pos_transactions(store_id, id);
+    CREATE INDEX IF NOT EXISTS cashflow_store ON cashflow_ledger(store_id, id);
+    CREATE INDEX IF NOT EXISTS loans_store ON umkm_loans(store_id, id);
+    CREATE INDEX IF NOT EXISTS jastip_req_user ON jastip_requests(requester_user_id, id);
+    CREATE INDEX IF NOT EXISTS jastip_req_trip ON jastip_requests(trip_id, id);
+    CREATE INDEX IF NOT EXISTS reviews_product ON reviews(product_id, id);
+    CREATE INDEX IF NOT EXISTS discussions_product ON discussions(product_id, id);
+    CREATE INDEX IF NOT EXISTS chat_user_store ON chat_messages(user_id, store_id, id);
+    CREATE INDEX IF NOT EXISTS wallet_tx_user ON wallet_transactions(user_id, id);
+    CREATE INDEX IF NOT EXISTS ppob_user ON ppob_transactions(user_id, id);
+    CREATE INDEX IF NOT EXISTS kasbon_mitra ON warung_kasbon(mitra_user_id, id);
+    CREATE INDEX IF NOT EXISTS wa_logs_store ON whatsapp_logs(store_id, id);
   `);
 }
 
@@ -388,7 +402,11 @@ export function withTransaction<T>(fn: (db: any) => T): T {
     db.exec('COMMIT');
     return res;
   } catch (err) {
-    db.exec('ROLLBACK');
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // Ignore rollback errors if SQLite already ended the transaction.
+    }
     throw err;
   }
 }

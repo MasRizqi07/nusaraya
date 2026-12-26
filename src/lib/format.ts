@@ -10,16 +10,80 @@ export function formatRupiah(amount: number): string {
 }
 
 export function formatCompact(num: number): string {
-  if (num >= 1_000_000) return (num / 1_000_000).toFixed(1).replace('.', ',') + ' jt';
-  if (num >= 1_000) return (num / 1_000).toFixed(1).replace(',0', '').replace('.', ',') + ' rb';
+  if (num >= 1_000_000) {
+    return (num / 1_000_000).toFixed(1).replace(/\.0$/, '').replace('.', ',') + ' jt';
+  }
+  if (num >= 1_000) {
+    return (num / 1_000).toFixed(1).replace(/\.0$/, '').replace('.', ',') + ' rb';
+  }
   return String(num);
+}
+
+export function formatStoreBadge(badge?: string | null): string {
+  switch (badge) {
+    case 'Asli_Daerah':
+      return 'Asli Daerah';
+    case 'Koperasi':
+      return 'Koperasi';
+    case 'BUMDes':
+      return 'BUMDes';
+    case 'UMKM':
+      return 'UMKM';
+    default:
+      return badge ? badge.replace(/_/g, ' ') : 'UMKM';
+  }
+}
+
+export function formatPaymentStatus(status?: string | null): string {
+  switch (status) {
+    case 'PAID':
+      return 'Lunas';
+    case 'WAITING_AGENT_CASH':
+      return 'Menunggu Setor Agen';
+    case 'WAITING_PAYMENT':
+      return 'Menunggu Pembayaran';
+    case 'COD_BAYAR_DI_TEMPAT':
+      return 'Bayar di Tempat (COD)';
+    default:
+      return status ? status.replace(/_/g, ' ') : 'Diproses';
+  }
+}
+
+export function formatJastipStatus(status?: string | null): string {
+  switch (status) {
+    case 'ESCROW_AKTIF':
+      return 'Rekening Bersama Aktif';
+    case 'SELESAI':
+      return 'Selesai (Dana Cair)';
+    case 'DIBATALKAN':
+      return 'Dibatalkan (Dana Kembali)';
+    default:
+      return status ? status.replace(/_/g, ' ') : 'Aktif';
+  }
+}
+
+export function formatWaEvent(eventType?: string | null): string {
+  switch (eventType) {
+    case 'NEW_PAID_ORDER':
+      return 'Pesanan Baru Lunas';
+    case 'ORDER_WAITING_CASH_AGENT':
+      return 'Menunggu Setor Agen';
+    case 'ORDER_WAITING_PAYMENT':
+      return 'Menunggu Pembayaran';
+    case 'CASH_IN_SETTLED':
+      return 'Setor Tunai Agen Lunas';
+    case 'MANUAL_WA_ALERT':
+      return 'Uji Notifikasi Manual';
+    default:
+      return eventType ? eventType.replace(/_/g, ' ') : 'Notifikasi';
+  }
 }
 
 export interface IslandRegion {
   id: string;
   label: string;
   shortLabel: string;
-  emoji: string;
+  code: string;
   tagline: string;
   provinces: {
     name: string;
@@ -32,8 +96,8 @@ export const ISLAND_REGIONS: IslandRegion[] = [
     id: 'Sumatera',
     label: 'Kepulauan Sumatera',
     shortLabel: 'Sumatera',
-    emoji: '🏔️',
-    tagline: 'Kopi Gayo, Songket Palembang, Rendang Minang & Rempah Andalas',
+    code: 'SUM',
+    tagline: 'Kopi Gayo, Songket Palembang, Rendang Minang, dan Rempah Andalas',
     provinces: [
       { name: 'Aceh', kabupatens: ['Kab. Aceh Tengah', 'Kota Banda Aceh', 'Kab. Bener Meriah'] },
       { name: 'Sumatera Barat', kabupatens: ['Kota Padang', 'Kota Bukittinggi', 'Kab. Tanah Datar'] },
@@ -46,8 +110,8 @@ export const ISLAND_REGIONS: IslandRegion[] = [
     id: 'Jawa',
     label: 'Pulau Jawa',
     shortLabel: 'Jawa',
-    emoji: '🏛️',
-    tagline: 'Batik Tulis Pesisir, Beras Organik, Ukir Jepara & Kuliner Tradisi',
+    code: 'JAW',
+    tagline: 'Batik Tulis Pesisir, Beras Organik, Ukir Jepara, dan Kuliner Tradisi',
     provinces: [
       { name: 'DI Yogyakarta', kabupatens: ['Kab. Sleman', 'Kota Yogyakarta', 'Kab. Bantul', 'Kab. Kulon Progo'] },
       { name: 'Jawa Tengah', kabupatens: ['Kota Pekalongan', 'Kab. Jepara', 'Kab. Banyumas', 'Kota Surakarta'] },
@@ -60,8 +124,8 @@ export const ISLAND_REGIONS: IslandRegion[] = [
     id: 'Bali_Nusa',
     label: 'Bali & Nusa Tenggara',
     shortLabel: 'Bali & Nusra',
-    emoji: '🌺',
-    tagline: 'Tenun Ikat Sumba, Madu Hutan Sumbawa, Perak Celuk & Kopi Kintamani',
+    code: 'BNT',
+    tagline: 'Tenun Ikat Sumba, Madu Hutan Sumbawa, Perak Celuk, dan Kopi Kintamani',
     provinces: [
       { name: 'Bali', kabupatens: ['Kab. Gianyar', 'Kota Denpasar', 'Kab. Bangli'] },
       { name: 'Nusa Tenggara Barat', kabupatens: ['Kab. Sumbawa', 'Kota Mataram', 'Kab. Lombok Tengah'] },
@@ -72,8 +136,8 @@ export const ISLAND_REGIONS: IslandRegion[] = [
     id: 'Kalimantan',
     label: 'Pulau Kalimantan',
     shortLabel: 'Kalimantan',
-    emoji: '🌿',
-    tagline: 'Anyaman Rotan Dayak, Sasirangan Banjar, Madu Kelulut & Lada Borneo',
+    code: 'KAL',
+    tagline: 'Anyaman Rotan Dayak, Sasirangan Banjar, Madu Kelulut, dan Lada Borneo',
     provinces: [
       { name: 'Kalimantan Selatan', kabupatens: ['Kota Banjarmasin', 'Kab. Banjar', 'Kota Banjarbaru'] },
       { name: 'Kalimantan Barat', kabupatens: ['Kota Pontianak', 'Kab. Kapuas Hulu'] },
@@ -84,8 +148,8 @@ export const ISLAND_REGIONS: IslandRegion[] = [
     id: 'Sulawesi',
     label: 'Pulau Sulawesi',
     shortLabel: 'Sulawesi',
-    emoji: '⛵',
-    tagline: 'Kopi Toraja, Sutera Sengkang, Durian Parigi & Hasil Laut Makassar',
+    code: 'SUL',
+    tagline: 'Kopi Toraja, Sutera Sengkang, Durian Parigi, dan Hasil Laut Makassar',
     provinces: [
       { name: 'Sulawesi Selatan', kabupatens: ['Kab. Toraja Utara', 'Kota Makassar', 'Kab. Wajo'] },
       { name: 'Sulawesi Tengah', kabupatens: ['Kab. Parigi Moutong', 'Kota Palu'] },
@@ -96,8 +160,8 @@ export const ISLAND_REGIONS: IslandRegion[] = [
     id: 'Maluku_Papua',
     label: 'Maluku & Papua',
     shortLabel: 'Maluku & Papua',
-    emoji: '🦜',
-    tagline: 'Pala & Cengkeh Ternate, Cakalang Fufu, Noken, Sagu & Kopi Wamena',
+    code: 'MLP',
+    tagline: 'Pala dan Cengkeh Ternate, Cakalang Fufu, Noken, Sagu, dan Kopi Wamena',
     provinces: [
       { name: 'Maluku Utara', kabupatens: ['Kota Ternate', 'Kota Tidore Kepulauan'] },
       { name: 'Maluku', kabupatens: ['Kota Ambon', 'Kab. Maluku Tengah'] },
@@ -107,13 +171,13 @@ export const ISLAND_REGIONS: IslandRegion[] = [
 ];
 
 export const CULTURAL_CATEGORIES = [
-  { id: 'Rempah_Bumi', label: 'Rempah, Kopi & Hasil Bumi', emoji: '☕' },
-  { id: 'Kriya_Tenun', label: 'Wastra Batik, Tenun & Kriya', emoji: '🧶' },
-  { id: 'Oleh_Oleh', label: 'Oleh-Oleh & Kuliner Khas', emoji: '🍱' },
-  { id: 'Kuliner_Segar', label: 'Panen Segar & Makanan Basah', emoji: '🥭' },
-  { id: 'Hasil_Laut', label: 'Hasil Laut & Olahan Nelayan', emoji: '🐟' },
-  { id: 'Grosir_Warung', label: 'Sembako & Grosir Warung', emoji: '📦' },
-  { id: 'Herbal_Jamu', label: 'Madu Hutan, Herbal & Jamu', emoji: '🍯' },
+  { id: 'Rempah_Bumi', label: 'Rempah, Kopi & Hasil Bumi' },
+  { id: 'Kriya_Tenun', label: 'Wastra Batik, Tenun & Kriya' },
+  { id: 'Oleh_Oleh', label: 'Oleh-Oleh & Kuliner Khas' },
+  { id: 'Kuliner_Segar', label: 'Panen Segar & Makanan Basah' },
+  { id: 'Hasil_Laut', label: 'Hasil Laut & Olahan Nelayan' },
+  { id: 'Grosir_Warung', label: 'Sembako & Grosir Warung' },
+  { id: 'Herbal_Jamu', label: 'Madu Hutan, Herbal & Jamu' },
 ];
 
 export const BUYER_LOCATIONS = [
