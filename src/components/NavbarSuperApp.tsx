@@ -249,25 +249,25 @@ export function NavbarSuperApp() {
       {/* Main Navigation Row */}
       <nav
         aria-label="Navigasi utama"
-        className="market-width flex flex-wrap items-center gap-x-2 gap-y-2.5 py-2.5 md:py-3.5 md:gap-5"
+        className="market-width flex flex-wrap items-center gap-x-1.5 gap-y-2 py-2.5 md:py-3.5 md:gap-5"
       >
         <button
           type="button"
           onClick={() => setShowMobileNav(true)}
           aria-label="Buka menu navigasi"
-          className="inline-flex lg:hidden min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] px-2.5 text-xs font-bold hover:bg-[var(--bg-subtle)]"
+          className="inline-flex lg:hidden h-11 w-11 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] text-xs font-bold hover:bg-[var(--bg-subtle)] shrink-0"
         >
           <Menu size={18} aria-hidden="true" />
-          <span className="hidden xs:inline">Menu</span>
+          <span className="hidden sm:inline">Menu</span>
         </button>
 
         <Link
           prefetch={false}
           href="/"
-          className="mr-auto flex items-center gap-2 font-display text-xl lg:text-2xl font-bold tracking-tight text-[var(--brand-strong)]"
+          className="mr-auto flex items-center gap-1.5 font-display text-lg sm:text-xl lg:text-2xl font-bold tracking-tight text-[var(--brand-strong)] shrink-0"
           onClick={() => setSearchQuery('')}
         >
-          <img width={36} height={32} className="w-8 lg:w-9 h-auto" src="/nusa.svg" alt="" />
+          <img width={32} height={28} className="w-7 sm:w-8 lg:w-9 h-auto" src="/nusa.svg" alt="" />
           <span>NusaRaya</span>
         </Link>
 
@@ -331,7 +331,7 @@ export function NavbarSuperApp() {
             type="button"
             onClick={() => setShowAuthModal(true)}
             aria-label="Menu akun"
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[var(--border-subtle)] pl-1.5 pr-2.5 sm:pr-3 hover:bg-[var(--bg-subtle)]"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] p-1 sm:pl-1.5 sm:pr-3 hover:bg-[var(--bg-subtle)]"
           >
             <span className="grid h-8 w-8 rounded-lg bg-[var(--brand-soft)] text-[var(--brand-strong)] place-items-center font-bold text-sm">
               {user ? user.name.trim().slice(0, 1).toUpperCase() : <UserRound size={17} aria-hidden="true" />}
